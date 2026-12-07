@@ -1,0 +1,22 @@
+# Python virtual environment, bytecode, and test caches
+.venv/
+__pycache__/
+*.py[cod]
+*.pyo
+.pytest_cache/
+*.egg-info/
+
+# Rust build artifacts and native DLL/EXE binaries
+rust/target/
+dist-rust/
+*.dll
+*.exe
+*.pdb
+
+# Packaged review zip, local scratch audio fixtures, logs, and secrets
+*.zip
+*.wav
+scratch/
+.env
+.env.*
+*.log

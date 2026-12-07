@@ -1,0 +1,27 @@
+# LocalDictate Development Plan
+
+> **Plan reconstruction note:** The referenced 40+ task plan was not present initially; this plan was reconstructed from the authoritative handover (`R08/LOCALDICTATE-PRODUCTION-HANDOVER.md`), operational runbook (`R08/LOCAL-CODER-OPERATIONAL-RUNBOOK.md`), and approved project directive.
+
+## Collaboration Architecture
+
+- **Primary Architect & Integrator:** Gemini (`acp-antigravity`)
+- **Subordinate Implementation Worker:** Local Coder (`qwen2.5-coder:0.5b`, Q4_K_M, `num_ctx=2048`, `temperature=0`, WSL Bubblewrap verification)
+- **Admission Policy:** Project-scoped `supervised-experimental-0.10` (`profile='SUPERVISED'`, workspace containing `localdictate`, `complexity='low'`, `wilson_lower >= 0.10`); global production policy (`0.50`) remains untouched.
+- **Fallback Rule:** Max 1 contract revision round per failed task; if still failing or declined, Gemini implements and records `primary_fallback`.
+
+## Milestones
+
+1. **M1 — Repository setup & foundational contracts (COMPLETED):** Package layout, docs, canonical DB check, `supervised-experimental-0.10` policy and `scheduling.probe(lightweight=True)` RAM fix.
+2. **M2 — Configuration & validation (COMPLETED):** `DictateConfig`, validators (`sample_rate`, `channels`, `sample_width`, `positive_seconds`), JSON `load_config` / `save_config` round-trip (`localdictate/config.py`).
+3. **M3 — Audio capture & buffer management (COMPLETED):** `bytes_per_frame`, `frame_count`, `buffer_duration`, `exceeds_byte_limit`, `max_buffer_bytes`, `is_valid_device`, and Win32 `winmm` microphone capture + device listing (`localdictate/audio/`).
+4. **M4 — Offline transcription (COMPLETED):** `MoonshineTranscriber` (`moonshine-voice==0.1.6`, `ModelArch.SMALL_STREAMING = 4`, CPU ONNX Runtime, `135.87 MiB`), `pcm16_to_float32`, missing-model & sample-rate validation (`localdictate/transcription/engine.py`).
+5. **M5 — Text processing & custom vocabulary (COMPLETED):** `normalize_newlines`, `collapse_spaces`, `ensure_terminal_punctuation`, `capitalize_first`, `is_filler_token`, `strip_fillers`, `apply_vocab_entry`, `sort_vocab_keys`, and `TranscriptCleaner` (`localdictate/text/`).
+6. **M6 — Clipboard & paste functionality (COMPLETED):** Clipboard read/write/restore via `pyperclip` + Win64 `SendInput` Ctrl+V (`localdictate/platform/clipboard.py`).
+7. **M7 — Hotkey & system tray integration (COMPLETED):** 64-bit Win32 `RegisterHotKey` listener and `Shell_NotifyIconW` tray icon (`localdictate/platform/hotkey.py`, `localdictate/platform/tray.py`).
+8. **M8 — Application lifecycle & CLI (COMPLETED):** Thread-safe finite state machine (`localdictate/state.py`), `LocalDictateApp`, CLI flags, and `last_audio_stats` (`localdictate/app.py`, `localdictate/__main__.py`).
+9. **M9 — Performance & resource optimization (COMPLETED):** Offline CPU latency verified, zero PyTorch/Transformers/Whisper bloat, `scheduling.py` lightweight probe fixed (`0.023 GiB` vs `0.683 GiB`).
+10. **M10 — End-to-end verification, audit remediation & packaging (COMPLETED):** Wave 3 (`thr_sawri37jw3`) blockers & minor findings remediated, Wave 3b (`thr_gifass4uc5`) independent re-audit **PASS**, consolidation packet `lp-20261207T162804-4f595b2d` exported.
+11. **M11 — UX launcher, Python latency optimization & native Rust rewrite (COMPLETED):**
+    - Added `"."` / `"period"` / `"dot"` (`VK_OEM_PERIOD = 0xBE`) hotkey support, `localdictate.config.json`, `localdictate-tray` GUI script, and Windows Desktop shortcut.
+    - Implemented live Moonshine streaming (`2.21 ms` post-stop), background model preload, zero-copy `float32` pointers, `50 ms` `winmm` chunks, and non-blocking clipboard restoration in Python (`71 passed, 1 skipped`).
+    - Implemented complete native Rust crate (`rust/`) + standalone LTO binaries (`localdictate.exe`, windowless `localdictate-tray.exe`, `663,040` bytes each) staged in `dist-rust\` (`9 passed` `cargo test`, `2.15 ms` post-stop stream finish, `6.36 MiB` idle RSS, `292.34 MiB` peak RSS).

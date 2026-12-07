@@ -1,0 +1,14 @@
+{
+  "model_arch": 4,
+  "model_arch_name": "SMALL_STREAMING",
+  "model_path": "%LOCALAPPDATA%\\moonshine_voice\\moonshine_voice\\Cache\\download.moonshine.ai\\model\\small-streaming-en\\quantized_26_11_02",
+  "download_size_bytes": 142465862,
+  "download_size_mib": 135.87,
+  "audio_duration_s": 4.195,
+  "cold_init_ms": 342.12,
+  "first_transcribe_ms": 381.21,
+  "warm_transcribe_ms": 338.42,
+  "idle_rss_mb": 33.14,
+  "peak_rss_mb": 327.88,
+  "transcript": "Um hello local dictate testing offline speech recognition"
+}

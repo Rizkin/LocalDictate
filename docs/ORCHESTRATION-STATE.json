@@ -1,0 +1,81 @@
+{
+  "project": "LocalDictate",
+  "updated_at": "2026-12-07T23:02:00+05:30",
+  "phase": "M11_PYTHON_OPTIMIZED_AND_RUST_COMPLETE",
+  "weighted_readiness_pct": 97.0,
+  "canonical_db": "~/.local-coder/learning.db",
+  "final_consolidation_packet_id": "lp-20261207T162804-4f595b2d",
+  "episodes_range": {"min_id": 571, "max_id": 620, "count": 50},
+  "lfm3_episodes_preserved": 165,
+  "admission_policy": {
+    "global": "admission-v1 (0.50)",
+    "project_scoped": "supervised-experimental-0.10 (SUPERVISED + localdictate + low complexity)"
+  },
+  "verification": {
+    "localdictate_pytest": "71 passed, 1 skipped in 3.79s (0 failed; skipped=test_clipboard_round_trip_preserves_prior_content when OpenClipboard unavailable)",
+    "localdictate_rust_cargo_test": "9 passed, 0 failed in 1.35s",
+    "rust_release_binaries": "dist-rust/localdictate.exe (663040 B), dist-rust/localdictate-tray.exe (663040 B)",
+    "win64_input_sizeof": 40,
+    "py_compile": "27/27 files passed",
+    "pip_check": "No broken requirements found",
+    "local_coder_pytest": "246 passed, 8 skipped, 25 subtests passed in 31.44s"
+  },
+  "workstreams": {
+    "A_architecture": "COMPLETED",
+    "B_configuration": "COMPLETED",
+    "C_audio": "COMPLETED",
+    "D_transcription": "VERIFIED",
+    "E_text_processing": "COMPLETED",
+    "F_windows_integration": "VERIFIED",
+    "G_application_integration": "COMPLETED",
+    "H_quality_assurance": "VERIFIED",
+    "I_local_coder_supervision": "CONSOLIDATED",
+    "J_documentation": "COMPLETED",
+    "K_performance": "VERIFIED",
+    "L_independent_reviewer": "PASSED"
+  },
+  "review_archive": "LOCALDICTATE_SUPERVISED_DEVELOPMENT_REVIEW.zip",
+  "audits": [
+    {
+      "wave": "3",
+      "thread_id": "thr_sawri37jw3",
+      "verdict": "FAIL",
+      "summary": "Found 2 Win64 ctypes ABI blockers (clipboard INPUT 32B vs 40B, tray 8 untyped Win32 APIs) and 7 minor findings; 100% pass on DB reconciliation, feedback, offline Moonshine, and Local Coder invariants. All findings fixed and verified."
+    },
+    {
+      "wave": "3b",
+      "thread_id": "thr_gifass4uc5",
+      "verdict": "PASS",
+      "summary": "Verified all Wave 3 fixes read-only (64 passed, 1 skipped in 2.33s, INPUT=40B, py_compile 27/27, pip check clean); 0 blockers, 0 major, 0 minor."
+    }
+  ],
+  "tasks": {
+    "LD-CFG-001": {"status": "PRIMARY_FALLBACK", "agent": "gemini", "retry_count": 1, "episodes": [571, 572, 573, 574]},
+    "LD-CFG-002": {"status": "PRIMARY_FALLBACK", "agent": "gemini", "retry_count": 1, "episodes": [575, 576, 577, 578, 579, 580, 581, 582, 583, 613, 614]},
+    "LD-CFG-003": {"status": "PRIMARY_FALLBACK", "agent": "gemini", "retry_count": 1, "episodes": [615, 616, 617]},
+    "LD-CFG-004": {"status": "PRIMARY_FALLBACK", "agent": "gemini", "retry_count": 1, "episodes": [618, 619]},
+    "LD-CFG-005": {"status": "COMPLETED", "agent": "gemini", "retry_count": 0, "deps": ["LD-CFG-001", "LD-CFG-002", "LD-CFG-003", "LD-CFG-004"]},
+    "LD-AUD-001": {"status": "VERIFIED_AND_INTEGRATED", "agent": "qwen2.5-coder:0.5b", "retry_count": 0, "episodes": [586], "patch_id": "vp-64b05b3ead62"},
+    "LD-AUD-002": {"status": "VERIFIED_AND_INTEGRATED", "agent": "qwen2.5-coder:0.5b", "retry_count": 0, "episodes": [587, 588, 589], "patch_id": "vp-f8c589115ece"},
+    "LD-AUD-003": {"status": "PRIMARY_FALLBACK", "agent": "gemini", "retry_count": 1, "episodes": [590, 591]},
+    "LD-AUD-004": {"status": "VERIFIED_AND_INTEGRATED", "agent": "qwen2.5-coder:0.5b", "retry_count": 1, "episodes": [598, 599], "patch_id": "vp-60bd079b2da0"},
+    "LD-AUD-005": {"status": "PRIMARY_FALLBACK", "agent": "gemini", "retry_count": 1, "episodes": [584, 585]},
+    "LD-AUD-006": {"status": "VERIFIED", "agent": "gemini", "retry_count": 0},
+    "LD-AUD-007": {"status": "PRIMARY_FALLBACK", "agent": "gemini", "retry_count": 1, "episodes": [600, 601, 602]},
+    "LD-TXT-001": {"status": "VERIFIED_AND_INTEGRATED", "agent": "qwen2.5-coder:0.5b", "retry_count": 0, "episodes": [603], "patch_id": "vp-e189dbc3c637"},
+    "LD-TXT-002": {"status": "PRIMARY_FALLBACK", "agent": "gemini", "retry_count": 1, "episodes": [604, 605]},
+    "LD-TXT-003": {"status": "PRIMARY_FALLBACK", "agent": "gemini", "retry_count": 1, "episodes": [606, 607]},
+    "LD-TXT-004": {"status": "VERIFIED_AND_INTEGRATED", "agent": "qwen2.5-coder:0.5b", "retry_count": 0, "episodes": [612], "patch_id": "vp-32e69bb5cc7a"},
+    "LD-TXT-005": {"status": "VERIFIED_AND_INTEGRATED", "agent": "qwen2.5-coder:0.5b", "retry_count": 0, "episodes": [592], "patch_id": "vp-2040d1b259cb"},
+    "LD-TXT-006": {"status": "COMPLETED", "agent": "thr_areadipap3+gemini", "retry_count": 0},
+    "LD-TXT-007": {"status": "PRIMARY_FALLBACK", "agent": "gemini", "retry_count": 1, "episodes": [608, 609]},
+    "LD-TXT-008": {"status": "VERIFIED_AND_INTEGRATED", "agent": "qwen2.5-coder:0.5b", "retry_count": 0, "episodes": [610, 611], "patch_id": "vp-2a3c2c5fbfd1"},
+    "LD-TXT-009": {"status": "VERIFIED_AND_INTEGRATED", "agent": "qwen2.5-coder:0.5b", "retry_count": 0, "episodes": [620], "patch_id": "vp-c9d53f2ede07"},
+    "LD-STA-001": {"status": "VERIFIED_AND_INTEGRATED", "agent": "qwen2.5-coder:0.5b", "retry_count": 1, "episodes": [593, 594, 595, 596, 597], "patch_id": "vp-ea641ae859c1"},
+    "LD-TRN-001": {"status": "VERIFIED", "agent": "thr_36iw7px82g", "retry_count": 0},
+    "LD-PLT-001": {"status": "VERIFIED", "agent": "gemini", "retry_count": 0},
+    "LD-PLT-002": {"status": "VERIFIED", "agent": "gemini", "retry_count": 0},
+    "LD-PLT-003": {"status": "VERIFIED", "agent": "gemini", "retry_count": 0},
+    "LD-APP-001": {"status": "COMPLETED", "agent": "thr_areadipap3+gemini", "retry_count": 0}
+  }
+}

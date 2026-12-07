@@ -1,0 +1,490 @@
+{
+  "schema": "learning-packet-v1",
+  "packet_id": "lp-20261207T162804-4f595b2d",
+  "created_utc": "2026-12-07T16:28:04Z",
+  "parent_objective": "LocalDictate final consolidation",
+  "limits": {
+    "episodes": 20,
+    "failures": 10,
+    "categories": 3
+  },
+  "redaction": "Compact summaries only: no transcripts, file contents, prompts or secrets are embedded. Evidence ids (episode:<id> / failure:<id>) reference the learning store; resolve full rows there under the same retention policy.",
+  "episodes": [
+    {
+      "id": 620,
+      "ts": 1796660629.3849432,
+      "task_id": "4156d2018fac1ff2#attempt1",
+      "category": "function_implementation",
+      "strategy": "direct",
+      "outcome": "verified_success",
+      "failure_class": null,
+      "admission": "EXPERIMENTAL",
+      "exec_seconds": 6.323
+    },
+    {
+      "id": 619,
+      "ts": 1796660599.6181545,
+      "task_id": "8ffcb3d2ccb9b708#attempt2",
+      "category": "configuration",
+      "strategy": "direct",
+      "outcome": "verification_failed",
+      "failure_class": "behavioral_failure",
+      "admission": "EXPERIMENTAL",
+      "exec_seconds": 11.569
+    },
+    {
+      "id": 618,
+      "ts": 1796660572.2325132,
+      "task_id": "8ffcb3d2ccb9b708#attempt1",
+      "category": "configuration",
+      "strategy": "direct",
+      "outcome": "verification_failed",
+      "failure_class": "behavioral_failure",
+      "admission": "EXPERIMENTAL",
+      "exec_seconds": 12.017
+    },
+    {
+      "id": 617,
+      "ts": 1796660543.4021919,
+      "task_id": "3f9978e2bdff4155#attempt3",
+      "category": "configuration",
+      "strategy": "direct",
+      "outcome": "verification_failed",
+      "failure_class": "behavioral_failure",
+      "admission": "EXPERIMENTAL",
+      "exec_seconds": 18.772
+    },
+    {
+      "id": 616,
+      "ts": 1796660511.511094,
+      "task_id": "3f9978e2bdff4155#attempt2",
+      "category": "configuration",
+      "strategy": "direct",
+      "outcome": "resource_blocked",
+      "failure_class": "RESOURCE_BLOCKED",
+      "admission": "DEFER",
+      "exec_seconds": null
+    },
+    {
+      "id": 615,
+      "ts": 1796660497.0921469,
+      "task_id": "3f9978e2bdff4155#attempt1",
+      "category": "configuration",
+      "strategy": "direct",
+      "outcome": "verification_failed",
+      "failure_class": "behavioral_failure",
+      "admission": "EXPERIMENTAL",
+      "exec_seconds": 13.062
+    },
+    {
+      "id": 614,
+      "ts": 1796660463.7588284,
+      "task_id": "2fd02a0f69cc2ffa#attempt11",
+      "category": "configuration",
+      "strategy": "direct",
+      "outcome": "verification_failed",
+      "failure_class": "behavioral_failure",
+      "admission": "EXPERIMENTAL",
+      "exec_seconds": 12.713
+    },
+    {
+      "id": 613,
+      "ts": 1796660431.850202,
+      "task_id": "2fd02a0f69cc2ffa#attempt10",
+      "category": "configuration",
+      "strategy": "direct",
+      "outcome": "verification_failed",
+      "failure_class": "behavioral_failure",
+      "admission": "EXPERIMENTAL",
+      "exec_seconds": 12.787
+    },
+    {
+      "id": 612,
+      "ts": 1796660360.3773084,
+      "task_id": "2150d96e864ba4d3#attempt1",
+      "category": "function_implementation",
+      "strategy": "direct",
+      "outcome": "verified_success",
+      "failure_class": null,
+      "admission": "EXPERIMENTAL",
+      "exec_seconds": 8.369
+    },
+    {
+      "id": 611,
+      "ts": 1796660334.8863108,
+      "task_id": "85bfddc23887eb75#attempt2",
+      "category": "function_implementation",
+      "strategy": "direct",
+      "outcome": "verified_success",
+      "failure_class": null,
+      "admission": "EXPERIMENTAL",
+      "exec_seconds": 10.912
+    },
+    {
+      "id": 610,
+      "ts": 1796660265.5059438,
+      "task_id": "85bfddc23887eb75#attempt1",
+      "category": "function_implementation",
+      "strategy": "direct",
+      "outcome": "resource_blocked",
+      "failure_class": "resource_guard",
+      "admission": "EXPERIMENTAL",
+      "exec_seconds": 5.808
+    },
+    {
+      "id": 609,
+      "ts": 1796660243.5803595,
+      "task_id": "a7ace87870a3351c#attempt2",
+      "category": "function_implementation",
+      "strategy": "direct",
+      "outcome": "verification_failed",
+      "failure_class": "behavioral_failure",
+      "admission": "EXPERIMENTAL",
+      "exec_seconds": 10.014
+    },
+    {
+      "id": 608,
+      "ts": 1796660215.570533,
+      "task_id": "a7ace87870a3351c#attempt1",
+      "category": "function_implementation",
+      "strategy": "direct",
+      "outcome": "verification_failed",
+      "failure_class": "behavioral_failure",
+      "admission": "EXPERIMENTAL",
+      "exec_seconds": 9.995
+    },
+    {
+      "id": 607,
+      "ts": 1796660188.9343874,
+      "task_id": "4e6382bbd92ce9f9#attempt2",
+      "category": "function_implementation",
+      "strategy": "direct",
+      "outcome": "verification_failed",
+      "failure_class": "behavioral_failure",
+      "admission": "EXPERIMENTAL",
+      "exec_seconds": 10.55
+    },
+    {
+      "id": 606,
+      "ts": 1796660161.0096705,
+      "task_id": "4e6382bbd92ce9f9#attempt1",
+      "category": "function_implementation",
+      "strategy": "direct",
+      "outcome": "verification_failed",
+      "failure_class": "behavioral_failure",
+      "admission": "EXPERIMENTAL",
+      "exec_seconds": 10.091
+    },
+    {
+      "id": 605,
+      "ts": 1796660132.3266275,
+      "task_id": "1c9536fcdb8eb4e6#attempt2",
+      "category": "function_implementation",
+      "strategy": "direct",
+      "outcome": "verification_failed",
+      "failure_class": "behavioral_failure",
+      "admission": "EXPERIMENTAL",
+      "exec_seconds": 9.482
+    },
+    {
+      "id": 604,
+      "ts": 1796660111.5366855,
+      "task_id": "1c9536fcdb8eb4e6#attempt1",
+      "category": "function_implementation",
+      "strategy": "direct",
+      "outcome": "verification_failed",
+      "failure_class": "behavioral_failure",
+      "admission": "EXPERIMENTAL",
+      "exec_seconds": 8.043
+    },
+    {
+      "id": 603,
+      "ts": 1796660087.3071465,
+      "task_id": "28be069e870f86cb#attempt1",
+      "category": "function_implementation",
+      "strategy": "direct",
+      "outcome": "verified_success",
+      "failure_class": null,
+      "admission": "EXPERIMENTAL",
+      "exec_seconds": 9.314
+    },
+    {
+      "id": 602,
+      "ts": 1796660066.4301057,
+      "task_id": "45e30e35ac501c51#attempt3",
+      "category": "function_implementation",
+      "strategy": "direct",
+      "outcome": "model_failure",
+      "failure_class": "candidate_extraction",
+      "admission": "EXPERIMENTAL",
+      "exec_seconds": 7.103
+    },
+    {
+      "id": 601,
+      "ts": 1796660040.3866494,
+      "task_id": "45e30e35ac501c51#attempt2",
+      "category": "function_implementation",
+      "strategy": "direct",
+      "outcome": "model_failure",
+      "failure_class": "candidate_extraction",
+      "admission": "EXPERIMENTAL",
+      "exec_seconds": 7.168
+    }
+  ],
+  "failures": [
+    {
+      "id": 78,
+      "ts": 1796654025.9308462,
+      "episode_id": 543,
+      "symptoms": "parent completed with failing subtasks",
+      "root_cause": "partial_parent",
+      "remedy": null,
+      "confidence": 0.5,
+      "status": "OBSERVED"
+    },
+    {
+      "id": 77,
+      "ts": 1796654025.9133587,
+      "episode_id": 540,
+      "symptoms": "parent completed with failing subtasks",
+      "root_cause": "partial_parent",
+      "remedy": null,
+      "confidence": 0.5,
+      "status": "OBSERVED"
+    },
+    {
+      "id": 76,
+      "ts": 1796654025.8973806,
+      "episode_id": 537,
+      "symptoms": "parent completed with failing subtasks",
+      "root_cause": "partial_parent",
+      "remedy": null,
+      "confidence": 0.5,
+      "status": "OBSERVED"
+    },
+    {
+      "id": 75,
+      "ts": 1796654025.8807669,
+      "episode_id": 534,
+      "symptoms": "parent completed with failing subtasks",
+      "root_cause": "partial_parent",
+      "remedy": null,
+      "confidence": 0.5,
+      "status": "OBSERVED"
+    },
+    {
+      "id": 74,
+      "ts": 1796654025.8628905,
+      "episode_id": 531,
+      "symptoms": "parent completed with failing subtasks",
+      "root_cause": "partial_parent",
+      "remedy": null,
+      "confidence": 0.5,
+      "status": "OBSERVED"
+    },
+    {
+      "id": 73,
+      "ts": 1796654025.8300426,
+      "episode_id": 524,
+      "symptoms": "parent completed with failing subtasks",
+      "root_cause": "partial_parent",
+      "remedy": null,
+      "confidence": 0.5,
+      "status": "OBSERVED"
+    },
+    {
+      "id": 72,
+      "ts": 1796654025.8054333,
+      "episode_id": 520,
+      "symptoms": "parent completed with failing subtasks",
+      "root_cause": "partial_parent",
+      "remedy": null,
+      "confidence": 0.5,
+      "status": "OBSERVED"
+    },
+    {
+      "id": 71,
+      "ts": 1796654025.78316,
+      "episode_id": 516,
+      "symptoms": "parent completed with failing subtasks",
+      "root_cause": "partial_parent",
+      "remedy": null,
+      "confidence": 0.5,
+      "status": "OBSERVED"
+    },
+    {
+      "id": 70,
+      "ts": 1796654025.762155,
+      "episode_id": 512,
+      "symptoms": "parent completed with failing subtasks",
+      "root_cause": "partial_parent",
+      "remedy": null,
+      "confidence": 0.5,
+      "status": "OBSERVED"
+    },
+    {
+      "id": 69,
+      "ts": 1796654025.7399986,
+      "episode_id": 508,
+      "symptoms": "parent completed with failing subtasks",
+      "root_cause": "partial_parent",
+      "remedy": null,
+      "confidence": 0.5,
+      "status": "OBSERVED"
+    }
+  ],
+  "skills": [],
+  "model_and_runtime": {
+    "model": "qwen2.5-coder:0.5b",
+    "runtime_version": "0.1.0",
+    "config_digest": "3c847703f3df33c11c4c9cf2deefa4c6"
+  },
+  "capability_snapshot": {
+    "global": {
+      "level_used": "global",
+      "n": 54,
+      "successes": 33,
+      "first_attempt_successes": 13,
+      "wilson_lower": 0.4779,
+      "wilson_upper": 0.7296,
+      "median_exec_seconds": 9.482,
+      "operational": {
+        "resource_blocked_rate": 0.3729,
+        "declined_count": 9,
+        "infra_error_rate": 0.1186
+      },
+      "resource_blocked_rate": 0.3729,
+      "feedback_acceptance_rate": 0.56,
+      "last_observed_ts": 1796660629.3849432,
+      "confidence_band": "strong",
+      "model": null,
+      "category": null,
+      "language": null,
+      "min_observations": 1,
+      "runtime_version": null,
+      "exclude_frozen": true,
+      "excluded": {
+        "quarantined": 20,
+        "frozen": 36
+      }
+    },
+    "categories": {
+      "unknown": {
+        "level_used": "global",
+        "n": 22,
+        "successes": 19,
+        "first_attempt_successes": 5,
+        "wilson_lower": 0.6667,
+        "wilson_upper": 0.9525,
+        "median_exec_seconds": 18.1865,
+        "operational": {
+          "resource_blocked_rate": 0.4167,
+          "declined_count": 2,
+          "infra_error_rate": 0.2083
+        },
+        "resource_blocked_rate": 0.4167,
+        "feedback_acceptance_rate": 1.0,
+        "last_observed_ts": 1796655516.7351964,
+        "confidence_band": "strong",
+        "model": null,
+        "category": "unknown",
+        "language": null,
+        "min_observations": 1,
+        "runtime_version": null,
+        "exclude_frozen": true,
+        "excluded": {
+          "quarantined": 20,
+          "frozen": 36
+        }
+      },
+      "function_implementation": {
+        "level_used": "global",
+        "n": 24,
+        "successes": 12,
+        "first_attempt_successes": 6,
+        "wilson_lower": 0.3143,
+        "wilson_upper": 0.6857,
+        "median_exec_seconds": 7.862,
+        "operational": {
+          "resource_blocked_rate": 0.36,
+          "declined_count": 4,
+          "infra_error_rate": 0.0
+        },
+        "resource_blocked_rate": 0.36,
+        "feedback_acceptance_rate": 0.6111,
+        "last_observed_ts": 1796660629.3849432,
+        "confidence_band": "strong",
+        "model": null,
+        "category": "function_implementation",
+        "language": null,
+        "min_observations": 1,
+        "runtime_version": null,
+        "exclude_frozen": true,
+        "excluded": {
+          "quarantined": 20,
+          "frozen": 36
+        }
+      },
+      "bug_repair": {
+        "level_used": "global",
+        "n": 2,
+        "successes": 1,
+        "first_attempt_successes": 1,
+        "wilson_lower": 0.0945,
+        "wilson_upper": 0.9055,
+        "median_exec_seconds": 8.451,
+        "operational": {
+          "resource_blocked_rate": 0.0,
+          "declined_count": 1,
+          "infra_error_rate": 0.3333
+        },
+        "resource_blocked_rate": 0.0,
+        "feedback_acceptance_rate": 1.0,
+        "last_observed_ts": 1796654241.8333023,
+        "confidence_band": "sparse",
+        "model": null,
+        "category": "bug_repair",
+        "language": null,
+        "min_observations": 1,
+        "runtime_version": null,
+        "exclude_frozen": true,
+        "excluded": {
+          "quarantined": 20,
+          "frozen": 36
+        }
+      }
+    }
+  },
+  "evidence_ids": [
+    "episode:620",
+    "episode:619",
+    "episode:618",
+    "episode:617",
+    "episode:616",
+    "episode:615",
+    "episode:614",
+    "episode:613",
+    "episode:612",
+    "episode:611",
+    "episode:610",
+    "episode:609",
+    "episode:608",
+    "episode:607",
+    "episode:606",
+    "episode:605",
+    "episode:604",
+    "episode:603",
+    "episode:602",
+    "episode:601",
+    "failure:78",
+    "failure:77",
+    "failure:76",
+    "failure:75",
+    "failure:74",
+    "failure:73",
+    "failure:72",
+    "failure:71",
+    "failure:70",
+    "failure:69"
+  ]
+}

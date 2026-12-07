@@ -1,0 +1,648 @@
+{
+  "canonical_db": "~/.local-coder/learning.db",
+  "packet_id": "lp-20261207T162804-4f595b2d",
+  "global_decline_wilson_lower": 0.5,
+  "supervised_experimental_threshold": 0.1,
+  "episodes_range": {
+    "min_id": 571,
+    "max_id": 620,
+    "count": 50
+  },
+  "distinct_verified_assignments": 9,
+  "outcome_breakdown": {
+    "declined": 1,
+    "resource_blocked": 18,
+    "verification_failed": 19,
+    "infrastructure_error": 1,
+    "verified_success": 9,
+    "model_failure": 2
+  },
+  "admission_breakdown": {
+    "DECLINE": 1,
+    "EXPERIMENTAL": 42,
+    "DEFER": 7
+  },
+  "feedback_breakdown": {
+    "null": 18,
+    "REJECTED": 21,
+    "FEEDBACK_UNAVAILABLE": 2,
+    "ACCEPTED_UNCHANGED": 9
+  },
+  "coding_feedback_coverage": {
+    "completed_coding_episodes": 30,
+    "feedback_submitted": 30,
+    "coverage_pct": 100.0
+  },
+  "operational_rejected_episode_ids": [],
+  "lfm3_episodes_preserved": 165,
+  "capability_profiles": {
+    "qwen_function_implementation_python": {
+      "level_used": "exact",
+      "n": 23,
+      "successes": 12,
+      "first_attempt_successes": 6,
+      "wilson_lower": 0.3296,
+      "wilson_upper": 0.7076,
+      "median_exec_seconds": 8.1155,
+      "operational": {
+        "resource_blocked_rate": 0.2917,
+        "declined_count": 4,
+        "infra_error_rate": 0.0
+      },
+      "resource_blocked_rate": 0.2917,
+      "feedback_acceptance_rate": 0.6471,
+      "last_observed_ts": 1796660629.3849432,
+      "confidence_band": "strong",
+      "model": "qwen2.5-coder:0.5b",
+      "category": "function_implementation",
+      "language": "python",
+      "min_observations": 1,
+      "runtime_version": null,
+      "exclude_frozen": true,
+      "excluded": {
+        "quarantined": 20,
+        "frozen": 36
+      }
+    },
+    "qwen_configuration_python": {
+      "level_used": "exact",
+      "n": 4,
+      "successes": 0,
+      "first_attempt_successes": 0,
+      "wilson_lower": 0.0,
+      "wilson_upper": 0.4899,
+      "median_exec_seconds": 12.141,
+      "operational": {
+        "resource_blocked_rate": 0.75,
+        "declined_count": 1,
+        "infra_error_rate": 0.25
+      },
+      "resource_blocked_rate": 0.75,
+      "feedback_acceptance_rate": 0.0,
+      "last_observed_ts": 1796660599.6181545,
+      "confidence_band": "sparse",
+      "model": "qwen2.5-coder:0.5b",
+      "category": "configuration",
+      "language": "python",
+      "min_observations": 1,
+      "runtime_version": null,
+      "exclude_frozen": true,
+      "excluded": {
+        "quarantined": 20,
+        "frozen": 36
+      }
+    }
+  },
+  "episodes": [
+    {
+      "id": 571,
+      "task_id": "778bb0b007c5e78d#attempt1",
+      "assignment_id": "778bb0b007c5e78d",
+      "model": "qwen2.5-coder:0.5b",
+      "category": "configuration",
+      "admission": "DECLINE",
+      "outcome": "declined",
+      "feedback": null,
+      "source_tag": "gateway"
+    },
+    {
+      "id": 572,
+      "task_id": "778bb0b007c5e78d#attempt2",
+      "assignment_id": "778bb0b007c5e78d",
+      "model": "qwen2.5-coder:0.5b",
+      "category": "configuration",
+      "admission": "EXPERIMENTAL",
+      "outcome": "resource_blocked",
+      "feedback": null,
+      "source_tag": "gateway"
+    },
+    {
+      "id": 573,
+      "task_id": "778bb0b007c5e78d#attempt3",
+      "assignment_id": "778bb0b007c5e78d",
+      "model": "qwen2.5-coder:0.5b",
+      "category": "configuration",
+      "admission": "EXPERIMENTAL",
+      "outcome": "verification_failed",
+      "feedback": "REJECTED",
+      "source_tag": "gateway"
+    },
+    {
+      "id": 574,
+      "task_id": "778bb0b007c5e78d#attempt4",
+      "assignment_id": "778bb0b007c5e78d",
+      "model": "qwen2.5-coder:0.5b",
+      "category": "configuration",
+      "admission": "EXPERIMENTAL",
+      "outcome": "resource_blocked",
+      "feedback": "FEEDBACK_UNAVAILABLE",
+      "source_tag": "gateway"
+    },
+    {
+      "id": 575,
+      "task_id": "2fd02a0f69cc2ffa#attempt1",
+      "assignment_id": "2fd02a0f69cc2ffa",
+      "model": "qwen2.5-coder:0.5b",
+      "category": "configuration",
+      "admission": "EXPERIMENTAL",
+      "outcome": "resource_blocked",
+      "feedback": null,
+      "source_tag": "gateway"
+    },
+    {
+      "id": 576,
+      "task_id": "2fd02a0f69cc2ffa#attempt2",
+      "assignment_id": "2fd02a0f69cc2ffa",
+      "model": "qwen2.5-coder:0.5b",
+      "category": "configuration",
+      "admission": "DEFER",
+      "outcome": "resource_blocked",
+      "feedback": null,
+      "source_tag": "gateway"
+    },
+    {
+      "id": 577,
+      "task_id": "2fd02a0f69cc2ffa#attempt3",
+      "assignment_id": "2fd02a0f69cc2ffa",
+      "model": "qwen2.5-coder:0.5b",
+      "category": "configuration",
+      "admission": "EXPERIMENTAL",
+      "outcome": "resource_blocked",
+      "feedback": null,
+      "source_tag": "gateway"
+    },
+    {
+      "id": 578,
+      "task_id": "2fd02a0f69cc2ffa#attempt4",
+      "assignment_id": "2fd02a0f69cc2ffa",
+      "model": "qwen2.5-coder:0.5b",
+      "category": "configuration",
+      "admission": "EXPERIMENTAL",
+      "outcome": "resource_blocked",
+      "feedback": null,
+      "source_tag": "gateway"
+    },
+    {
+      "id": 579,
+      "task_id": "2fd02a0f69cc2ffa#attempt5",
+      "assignment_id": "2fd02a0f69cc2ffa",
+      "model": "qwen2.5-coder:0.5b",
+      "category": "configuration",
+      "admission": "EXPERIMENTAL",
+      "outcome": "resource_blocked",
+      "feedback": null,
+      "source_tag": "gateway"
+    },
+    {
+      "id": 580,
+      "task_id": "2fd02a0f69cc2ffa#attempt6",
+      "assignment_id": "2fd02a0f69cc2ffa",
+      "model": "qwen2.5-coder:0.5b",
+      "category": "configuration",
+      "admission": "DEFER",
+      "outcome": "resource_blocked",
+      "feedback": null,
+      "source_tag": "gateway"
+    },
+    {
+      "id": 581,
+      "task_id": "2fd02a0f69cc2ffa#attempt7",
+      "assignment_id": "2fd02a0f69cc2ffa",
+      "model": "qwen2.5-coder:0.5b",
+      "category": "configuration",
+      "admission": "EXPERIMENTAL",
+      "outcome": "resource_blocked",
+      "feedback": null,
+      "source_tag": "gateway"
+    },
+    {
+      "id": 582,
+      "task_id": "2fd02a0f69cc2ffa#attempt8",
+      "assignment_id": "2fd02a0f69cc2ffa",
+      "model": "qwen2.5-coder:0.5b",
+      "category": "configuration",
+      "admission": "EXPERIMENTAL",
+      "outcome": "infrastructure_error",
+      "feedback": "FEEDBACK_UNAVAILABLE",
+      "source_tag": "gateway"
+    },
+    {
+      "id": 583,
+      "task_id": "2fd02a0f69cc2ffa#attempt9",
+      "assignment_id": "2fd02a0f69cc2ffa",
+      "model": "qwen2.5-coder:0.5b",
+      "category": "configuration",
+      "admission": "EXPERIMENTAL",
+      "outcome": "resource_blocked",
+      "feedback": null,
+      "source_tag": "gateway"
+    },
+    {
+      "id": 584,
+      "task_id": "aa32fb8410fc68b1#attempt1",
+      "assignment_id": "aa32fb8410fc68b1",
+      "model": "qwen2.5-coder:0.5b",
+      "category": "function_implementation",
+      "admission": "EXPERIMENTAL",
+      "outcome": "verification_failed",
+      "feedback": "REJECTED",
+      "source_tag": "supervised_experimental"
+    },
+    {
+      "id": 585,
+      "task_id": "aa32fb8410fc68b1#attempt2",
+      "assignment_id": "aa32fb8410fc68b1",
+      "model": "qwen2.5-coder:0.5b",
+      "category": "function_implementation",
+      "admission": "EXPERIMENTAL",
+      "outcome": "verification_failed",
+      "feedback": "REJECTED",
+      "source_tag": "supervised_experimental"
+    },
+    {
+      "id": 586,
+      "task_id": "5a6a382a65d894a1#attempt1",
+      "assignment_id": "5a6a382a65d894a1",
+      "model": "qwen2.5-coder:0.5b",
+      "category": "function_implementation",
+      "admission": "EXPERIMENTAL",
+      "outcome": "verified_success",
+      "feedback": "ACCEPTED_UNCHANGED",
+      "source_tag": "supervised_experimental"
+    },
+    {
+      "id": 587,
+      "task_id": "a66f9ef383b3a645#attempt1",
+      "assignment_id": "a66f9ef383b3a645",
+      "model": "qwen2.5-coder:0.5b",
+      "category": "function_implementation",
+      "admission": "DEFER",
+      "outcome": "resource_blocked",
+      "feedback": null,
+      "source_tag": "gateway"
+    },
+    {
+      "id": 588,
+      "task_id": "a66f9ef383b3a645#attempt2",
+      "assignment_id": "a66f9ef383b3a645",
+      "model": "qwen2.5-coder:0.5b",
+      "category": "function_implementation",
+      "admission": "DEFER",
+      "outcome": "resource_blocked",
+      "feedback": null,
+      "source_tag": "gateway"
+    },
+    {
+      "id": 589,
+      "task_id": "a66f9ef383b3a645#attempt3",
+      "assignment_id": "a66f9ef383b3a645",
+      "model": "qwen2.5-coder:0.5b",
+      "category": "function_implementation",
+      "admission": "EXPERIMENTAL",
+      "outcome": "verified_success",
+      "feedback": "ACCEPTED_UNCHANGED",
+      "source_tag": "supervised_experimental"
+    },
+    {
+      "id": 590,
+      "task_id": "30403db0f708c0d9#attempt1",
+      "assignment_id": "30403db0f708c0d9",
+      "model": "qwen2.5-coder:0.5b",
+      "category": "function_implementation",
+      "admission": "EXPERIMENTAL",
+      "outcome": "verification_failed",
+      "feedback": "REJECTED",
+      "source_tag": "supervised_experimental"
+    },
+    {
+      "id": 591,
+      "task_id": "30403db0f708c0d9#attempt2",
+      "assignment_id": "30403db0f708c0d9",
+      "model": "qwen2.5-coder:0.5b",
+      "category": "function_implementation",
+      "admission": "EXPERIMENTAL",
+      "outcome": "verification_failed",
+      "feedback": "REJECTED",
+      "source_tag": "supervised_experimental"
+    },
+    {
+      "id": 592,
+      "task_id": "868c1f36c0dbbbe6#attempt1",
+      "assignment_id": "868c1f36c0dbbbe6",
+      "model": "qwen2.5-coder:0.5b",
+      "category": "function_implementation",
+      "admission": "EXPERIMENTAL",
+      "outcome": "verified_success",
+      "feedback": "ACCEPTED_UNCHANGED",
+      "source_tag": "supervised_experimental"
+    },
+    {
+      "id": 593,
+      "task_id": "d9432963d9ce30cc#attempt1",
+      "assignment_id": "d9432963d9ce30cc",
+      "model": "qwen2.5-coder:0.5b",
+      "category": "function_implementation",
+      "admission": "DEFER",
+      "outcome": "resource_blocked",
+      "feedback": null,
+      "source_tag": "gateway"
+    },
+    {
+      "id": 594,
+      "task_id": "d9432963d9ce30cc#attempt2",
+      "assignment_id": "d9432963d9ce30cc",
+      "model": "qwen2.5-coder:0.5b",
+      "category": "function_implementation",
+      "admission": "EXPERIMENTAL",
+      "outcome": "resource_blocked",
+      "feedback": null,
+      "source_tag": "supervised_experimental"
+    },
+    {
+      "id": 595,
+      "task_id": "d9432963d9ce30cc#attempt3",
+      "assignment_id": "d9432963d9ce30cc",
+      "model": "qwen2.5-coder:0.5b",
+      "category": "function_implementation",
+      "admission": "DEFER",
+      "outcome": "resource_blocked",
+      "feedback": null,
+      "source_tag": "gateway"
+    },
+    {
+      "id": 596,
+      "task_id": "d9432963d9ce30cc#attempt4",
+      "assignment_id": "d9432963d9ce30cc",
+      "model": "qwen2.5-coder:0.5b",
+      "category": "function_implementation",
+      "admission": "EXPERIMENTAL",
+      "outcome": "verification_failed",
+      "feedback": "REJECTED",
+      "source_tag": "supervised_experimental"
+    },
+    {
+      "id": 597,
+      "task_id": "d9432963d9ce30cc#attempt5",
+      "assignment_id": "d9432963d9ce30cc",
+      "model": "qwen2.5-coder:0.5b",
+      "category": "function_implementation",
+      "admission": "EXPERIMENTAL",
+      "outcome": "verified_success",
+      "feedback": "ACCEPTED_UNCHANGED",
+      "source_tag": "supervised_experimental"
+    },
+    {
+      "id": 598,
+      "task_id": "eeec985a692485c8#attempt1",
+      "assignment_id": "eeec985a692485c8",
+      "model": "qwen2.5-coder:0.5b",
+      "category": "function_implementation",
+      "admission": "EXPERIMENTAL",
+      "outcome": "verification_failed",
+      "feedback": "REJECTED",
+      "source_tag": "supervised_experimental"
+    },
+    {
+      "id": 599,
+      "task_id": "eeec985a692485c8#attempt2",
+      "assignment_id": "eeec985a692485c8",
+      "model": "qwen2.5-coder:0.5b",
+      "category": "function_implementation",
+      "admission": "EXPERIMENTAL",
+      "outcome": "verified_success",
+      "feedback": "ACCEPTED_UNCHANGED",
+      "source_tag": "supervised_experimental"
+    },
+    {
+      "id": 600,
+      "task_id": "45e30e35ac501c51#attempt1",
+      "assignment_id": "45e30e35ac501c51",
+      "model": "qwen2.5-coder:0.5b",
+      "category": "function_implementation",
+      "admission": "EXPERIMENTAL",
+      "outcome": "resource_blocked",
+      "feedback": null,
+      "source_tag": "supervised_experimental"
+    },
+    {
+      "id": 601,
+      "task_id": "45e30e35ac501c51#attempt2",
+      "assignment_id": "45e30e35ac501c51",
+      "model": "qwen2.5-coder:0.5b",
+      "category": "function_implementation",
+      "admission": "EXPERIMENTAL",
+      "outcome": "model_failure",
+      "feedback": "REJECTED",
+      "source_tag": "supervised_experimental"
+    },
+    {
+      "id": 602,
+      "task_id": "45e30e35ac501c51#attempt3",
+      "assignment_id": "45e30e35ac501c51",
+      "model": "qwen2.5-coder:0.5b",
+      "category": "function_implementation",
+      "admission": "EXPERIMENTAL",
+      "outcome": "model_failure",
+      "feedback": "REJECTED",
+      "source_tag": "supervised_experimental"
+    },
+    {
+      "id": 603,
+      "task_id": "28be069e870f86cb#attempt1",
+      "assignment_id": "28be069e870f86cb",
+      "model": "qwen2.5-coder:0.5b",
+      "category": "function_implementation",
+      "admission": "EXPERIMENTAL",
+      "outcome": "verified_success",
+      "feedback": "ACCEPTED_UNCHANGED",
+      "source_tag": "supervised_experimental"
+    },
+    {
+      "id": 604,
+      "task_id": "1c9536fcdb8eb4e6#attempt1",
+      "assignment_id": "1c9536fcdb8eb4e6",
+      "model": "qwen2.5-coder:0.5b",
+      "category": "function_implementation",
+      "admission": "EXPERIMENTAL",
+      "outcome": "verification_failed",
+      "feedback": "REJECTED",
+      "source_tag": "supervised_experimental"
+    },
+    {
+      "id": 605,
+      "task_id": "1c9536fcdb8eb4e6#attempt2",
+      "assignment_id": "1c9536fcdb8eb4e6",
+      "model": "qwen2.5-coder:0.5b",
+      "category": "function_implementation",
+      "admission": "EXPERIMENTAL",
+      "outcome": "verification_failed",
+      "feedback": "REJECTED",
+      "source_tag": "supervised_experimental"
+    },
+    {
+      "id": 606,
+      "task_id": "4e6382bbd92ce9f9#attempt1",
+      "assignment_id": "4e6382bbd92ce9f9",
+      "model": "qwen2.5-coder:0.5b",
+      "category": "function_implementation",
+      "admission": "EXPERIMENTAL",
+      "outcome": "verification_failed",
+      "feedback": "REJECTED",
+      "source_tag": "supervised_experimental"
+    },
+    {
+      "id": 607,
+      "task_id": "4e6382bbd92ce9f9#attempt2",
+      "assignment_id": "4e6382bbd92ce9f9",
+      "model": "qwen2.5-coder:0.5b",
+      "category": "function_implementation",
+      "admission": "EXPERIMENTAL",
+      "outcome": "verification_failed",
+      "feedback": "REJECTED",
+      "source_tag": "supervised_experimental"
+    },
+    {
+      "id": 608,
+      "task_id": "a7ace87870a3351c#attempt1",
+      "assignment_id": "a7ace87870a3351c",
+      "model": "qwen2.5-coder:0.5b",
+      "category": "function_implementation",
+      "admission": "EXPERIMENTAL",
+      "outcome": "verification_failed",
+      "feedback": "REJECTED",
+      "source_tag": "supervised_experimental"
+    },
+    {
+      "id": 609,
+      "task_id": "a7ace87870a3351c#attempt2",
+      "assignment_id": "a7ace87870a3351c",
+      "model": "qwen2.5-coder:0.5b",
+      "category": "function_implementation",
+      "admission": "EXPERIMENTAL",
+      "outcome": "verification_failed",
+      "feedback": "REJECTED",
+      "source_tag": "supervised_experimental"
+    },
+    {
+      "id": 610,
+      "task_id": "85bfddc23887eb75#attempt1",
+      "assignment_id": "85bfddc23887eb75",
+      "model": "qwen2.5-coder:0.5b",
+      "category": "function_implementation",
+      "admission": "EXPERIMENTAL",
+      "outcome": "resource_blocked",
+      "feedback": null,
+      "source_tag": "supervised_experimental"
+    },
+    {
+      "id": 611,
+      "task_id": "85bfddc23887eb75#attempt2",
+      "assignment_id": "85bfddc23887eb75",
+      "model": "qwen2.5-coder:0.5b",
+      "category": "function_implementation",
+      "admission": "EXPERIMENTAL",
+      "outcome": "verified_success",
+      "feedback": "ACCEPTED_UNCHANGED",
+      "source_tag": "supervised_experimental"
+    },
+    {
+      "id": 612,
+      "task_id": "2150d96e864ba4d3#attempt1",
+      "assignment_id": "2150d96e864ba4d3",
+      "model": "qwen2.5-coder:0.5b",
+      "category": "function_implementation",
+      "admission": "EXPERIMENTAL",
+      "outcome": "verified_success",
+      "feedback": "ACCEPTED_UNCHANGED",
+      "source_tag": "supervised_experimental"
+    },
+    {
+      "id": 613,
+      "task_id": "2fd02a0f69cc2ffa#attempt10",
+      "assignment_id": "2fd02a0f69cc2ffa",
+      "model": "qwen2.5-coder:0.5b",
+      "category": "configuration",
+      "admission": "EXPERIMENTAL",
+      "outcome": "verification_failed",
+      "feedback": "REJECTED",
+      "source_tag": "gateway"
+    },
+    {
+      "id": 614,
+      "task_id": "2fd02a0f69cc2ffa#attempt11",
+      "assignment_id": "2fd02a0f69cc2ffa",
+      "model": "qwen2.5-coder:0.5b",
+      "category": "configuration",
+      "admission": "EXPERIMENTAL",
+      "outcome": "verification_failed",
+      "feedback": "REJECTED",
+      "source_tag": "gateway"
+    },
+    {
+      "id": 615,
+      "task_id": "3f9978e2bdff4155#attempt1",
+      "assignment_id": "3f9978e2bdff4155",
+      "model": "qwen2.5-coder:0.5b",
+      "category": "configuration",
+      "admission": "EXPERIMENTAL",
+      "outcome": "verification_failed",
+      "feedback": "REJECTED",
+      "source_tag": "gateway"
+    },
+    {
+      "id": 616,
+      "task_id": "3f9978e2bdff4155#attempt2",
+      "assignment_id": "3f9978e2bdff4155",
+      "model": "qwen2.5-coder:0.5b",
+      "category": "configuration",
+      "admission": "DEFER",
+      "outcome": "resource_blocked",
+      "feedback": null,
+      "source_tag": "gateway"
+    },
+    {
+      "id": 617,
+      "task_id": "3f9978e2bdff4155#attempt3",
+      "assignment_id": "3f9978e2bdff4155",
+      "model": "qwen2.5-coder:0.5b",
+      "category": "configuration",
+      "admission": "EXPERIMENTAL",
+      "outcome": "verification_failed",
+      "feedback": "REJECTED",
+      "source_tag": "gateway"
+    },
+    {
+      "id": 618,
+      "task_id": "8ffcb3d2ccb9b708#attempt1",
+      "assignment_id": "8ffcb3d2ccb9b708",
+      "model": "qwen2.5-coder:0.5b",
+      "category": "configuration",
+      "admission": "EXPERIMENTAL",
+      "outcome": "verification_failed",
+      "feedback": "REJECTED",
+      "source_tag": "gateway"
+    },
+    {
+      "id": 619,
+      "task_id": "8ffcb3d2ccb9b708#attempt2",
+      "assignment_id": "8ffcb3d2ccb9b708",
+      "model": "qwen2.5-coder:0.5b",
+      "category": "configuration",
+      "admission": "EXPERIMENTAL",
+      "outcome": "verification_failed",
+      "feedback": "REJECTED",
+      "source_tag": "gateway"
+    },
+    {
+      "id": 620,
+      "task_id": "4156d2018fac1ff2#attempt1",
+      "assignment_id": "4156d2018fac1ff2",
+      "model": "qwen2.5-coder:0.5b",
+      "category": "function_implementation",
+      "admission": "EXPERIMENTAL",
+      "outcome": "verified_success",
+      "feedback": "ACCEPTED_UNCHANGED",
+      "source_tag": "supervised_experimental"
+    }
+  ]
+}

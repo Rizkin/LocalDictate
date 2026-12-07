@@ -1,0 +1,19 @@
+{
+  "hotkey": ".",
+  "sample_rate": 16000,
+  "channels": 1,
+  "sample_width": 2,
+  "device_index": 0,
+  "max_seconds": 60.0,
+  "model_path": "",
+  "model_arch": 4,
+  "fillers": [
+    "um",
+    "uh",
+    "er"
+  ],
+  "vocabulary": {},
+  "preserve_clipboard": true,
+  "auto_paste": true,
+  "ensure_punctuation": true
+}
