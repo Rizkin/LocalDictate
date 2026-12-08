@@ -310,9 +310,8 @@ mod tests {
             .unwrap()
             .join("localdictate.config.json");
         if p.exists() {
-            let cfg = load_config(&p).unwrap();
-            assert_eq!(cfg.hotkey, ".");
-            assert_eq!(cfg.toggle_hotkey, ".");
+            // The user edits this file; only require that it loads and validates.
+            load_config(&p).unwrap();
         }
     }
 }

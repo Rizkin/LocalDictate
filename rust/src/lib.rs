@@ -4,6 +4,7 @@ pub mod config;
 pub mod gui;
 pub mod history;
 pub mod hotkey_hook;
+pub mod instance;
 pub mod moonshine;
 pub mod platform;
 pub mod state;

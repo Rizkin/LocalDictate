@@ -17,11 +17,11 @@ use windows_sys::Win32::Foundation::GetLastError;
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT,
-    MOD_SHIFT, MOD_WIN, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_F1,
-    VK_F12, VK_HOME, VK_INSERT, VK_LEFT, VK_LWIN, VK_MENU, VK_NEXT, VK_OEM_1, VK_OEM_2,
+    MOD_SHIFT, MOD_WIN, VK_ADD, VK_BACK, VK_CONTROL, VK_DECIMAL, VK_DELETE, VK_DIVIDE, VK_DOWN, VK_END, VK_ESCAPE, VK_F1,
+    VK_F12, VK_HOME, VK_INSERT, VK_LEFT, VK_LWIN, VK_MENU, VK_MULTIPLY, VK_NEXT, VK_NUMPAD0, VK_OEM_1, VK_OEM_2,
     VK_OEM_3, VK_OEM_4, VK_OEM_5, VK_OEM_6, VK_OEM_7, VK_OEM_COMMA, VK_OEM_MINUS,
     VK_OEM_PERIOD, VK_OEM_PLUS, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_RWIN, VK_SHIFT, VK_SPACE,
-    VK_TAB, VK_UP,
+    VK_SUBTRACT, VK_TAB, VK_UP,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetMessageW, KillTimer, PeekMessageW, PostThreadMessageW, SetTimer, MSG, PM_NOREMOVE,
@@ -146,6 +146,14 @@ pub fn parse_shortcut(spec: &str) -> Result<ShortcutSpec, String> {
                     "-" | "MINUS" => VK_OEM_MINUS as u32,
                     "=" | "EQUAL" | "EQUALS" => VK_OEM_PLUS as u32,
                     "`" | "GRAVE" | "BACKTICK" => VK_OEM_3 as u32,
+                    "NUM." | "NUMDECIMAL" | "NUMPADDECIMAL" | "DECIMAL" => VK_DECIMAL as u32,
+                    "NUMADD" => VK_ADD as u32,
+                    "NUMSUB" | "NUMSUBTRACT" => VK_SUBTRACT as u32,
+                    "NUMMUL" | "NUMMULTIPLY" => VK_MULTIPLY as u32,
+                    "NUMDIV" | "NUMDIVIDE" => VK_DIVIDE as u32,
+                    s if s.len() == 4 && s.starts_with("NUM") && s.as_bytes()[3].is_ascii_digit() => {
+                        VK_NUMPAD0 as u32 + (s.as_bytes()[3] - b'0') as u32
+                    }
                     s if s.starts_with('F') && s.len() >= 2 => {
                         let num: u32 = s[1..]
                             .parse()
@@ -208,6 +216,14 @@ fn vk_to_key_name(vk: u32) -> String {
         x if x == VK_OEM_MINUS as u32 => "-".to_string(),
         x if x == VK_OEM_PLUS as u32 => "=".to_string(),
         x if x == VK_OEM_3 as u32 => "`".to_string(),
+        x if x == VK_DECIMAL as u32 => "num.".to_string(),
+        x if x == VK_ADD as u32 => "numadd".to_string(),
+        x if x == VK_SUBTRACT as u32 => "numsub".to_string(),
+        x if x == VK_MULTIPLY as u32 => "nummul".to_string(),
+        x if x == VK_DIVIDE as u32 => "numdiv".to_string(),
+        x if (VK_NUMPAD0 as u32..=VK_NUMPAD0 as u32 + 9).contains(&x) => {
+            format!("num{}", x - VK_NUMPAD0 as u32)
+        }
         x if x >= VK_F1 as u32 && x <= VK_F12 as u32 => format!("f{}", x - VK_F1 as u32 + 1),
         0x41..=0x5A => ((vk as u8 as char).to_ascii_lowercase()).to_string(),
         0x30..=0x39 => (vk as u8 as char).to_string(),
@@ -535,6 +551,13 @@ mod tests {
 
         let fn_key = parse_shortcut("shift+win+f12").unwrap();
         assert_eq!(format_shortcut(&fn_key), "shift+win+f12");
+
+        let num_dot = parse_shortcut("num.").unwrap();
+        assert_eq!(num_dot.vk, VK_DECIMAL as u32);
+        assert_ne!(num_dot, dot);
+        assert_eq!(format_shortcut(&num_dot), "num.");
+        assert_eq!(parse_shortcut("ctrl+num7").unwrap().vk, VK_NUMPAD0 as u32 + 7);
+        assert_eq!(format_shortcut(&parse_shortcut("numadd").unwrap()), "numadd");
 
         assert!(parse_shortcut("").is_err());
         assert!(parse_shortcut("ctrl+shift").is_err());

@@ -816,6 +816,20 @@ pub fn run_cli(args: &[String], default_run: bool) -> i32 {
         return 0;
     }
 
+    let instance_guard = if do_run || default_run {
+        let name = crate::instance::instance_name();
+        match crate::instance::InstanceGuard::acquire(&name) {
+            Some(g) => Some(Arc::new(g)),
+            None => {
+                crate::instance::signal_running_instance(&name);
+                eprintln!("LocalDictate is already running.");
+                return crate::instance::ALREADY_RUNNING_EXIT_CODE;
+            }
+        }
+    } else {
+        None
+    };
+
     let resolved_cfg = cfg_path.or_else(find_default_config);
     let config = match resolved_cfg {
         Some(ref p) => match load_config(p) {
@@ -971,7 +985,7 @@ pub fn run_cli(args: &[String], default_run: bool) -> i32 {
     }
 
     if do_run || default_run {
-        if let Err(e) = crate::gui::run_gui_app(app, resolved_cfg, smoke_exit_ms) {
+        if let Err(e) = crate::gui::run_gui_app(app, resolved_cfg, smoke_exit_ms, instance_guard) {
             eprintln!("{e}");
             return 1;
         }

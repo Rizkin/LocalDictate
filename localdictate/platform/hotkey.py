@@ -36,6 +36,14 @@ _SPECIAL_KEYS = {
     ".": 0xBE,
     "PERIOD": 0xBE,
     "DOT": 0xBE,
+    "NUM.": 0x6E,
+    "NUMDECIMAL": 0x6E,
+    "DECIMAL": 0x6E,
+    "NUMADD": 0x6B,
+    "NUMSUB": 0x6D,
+    "NUMMUL": 0x6A,
+    "NUMDIV": 0x6F,
+    **{f"NUM{d}": 0x60 + d for d in range(10)},
 }
 
 

@@ -187,6 +187,7 @@ fn hide_hud(hud_window: &Window) {
 
 fn show_settings_window(window: &Window) {
     window.set_visible(true);
+    window.set_minimized(false);
     let hwnd = window.hwnd() as HWND;
     unsafe {
         let _ = ShowWindow(hwnd, SW_SHOW);
@@ -565,6 +566,7 @@ pub fn run_gui_app(
     app: Arc<LocalDictateApp>,
     config_path: Option<PathBuf>,
     smoke_exit_ms: Option<u64>,
+    instance: Option<Arc<crate::instance::InstanceGuard>>,
 ) -> Result<(), String> {
     let effective_cfg_path = config_path.unwrap_or_else(default_fallback_config_path);
     app.set_config_path(Some(effective_cfg_path.clone()));
@@ -681,6 +683,21 @@ pub fn run_gui_app(
             }
         })
         .map_err(|e| format!("Failed spawning hook bridge thread: {e}"))?;
+
+    if let Some(guard) = instance {
+        let show_stop = Arc::clone(&shutdown_flag);
+        let show_proxy = proxy.clone();
+        thread::Builder::new()
+            .name("localdictate-instance".to_string())
+            .spawn(move || {
+                while !show_stop.load(Ordering::SeqCst) {
+                    if guard.wait_for_show_request(250) {
+                        let _ = show_proxy.send_event(GuiUserEvent::ShowSettings);
+                    }
+                }
+            })
+            .map_err(|e| format!("Failed spawning instance thread: {e}"))?;
+    }
 
     let ticker_stop = Arc::clone(&shutdown_flag);
     let ticker_proxy = proxy.clone();
