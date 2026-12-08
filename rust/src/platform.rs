@@ -1,4 +1,5 @@
 use std::mem::size_of;
+use std::path::PathBuf;
 use std::sync::{
     atomic::{AtomicU32, AtomicUsize, Ordering},
     mpsc, Arc, Mutex,
@@ -27,19 +28,68 @@ use windows_sys::Win32::UI::Shell::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
-    DispatchMessageW, GetCursorPos, GetMessageW, GetWindowLongPtrW, LoadIconW, PostQuitMessage,
-    PostThreadMessageW, RegisterClassW, SetForegroundWindow, SetWindowLongPtrW, TrackPopupMenu,
-    TranslateMessage, UnregisterClassW, GWLP_USERDATA, IDI_APPLICATION, MF_STRING, MSG,
-    TPM_BOTTOMALIGN, TPM_LEFTALIGN, WM_COMMAND, WM_DESTROY, WM_HOTKEY, WM_LBUTTONUP, WM_QUIT,
-    WM_RBUTTONUP, WM_USER, WNDCLASSW,
+    DispatchMessageW, GetCursorPos, GetMessageW, GetWindowLongPtrW, LoadIconW, LoadImageW,
+    PostQuitMessage, PostThreadMessageW, RegisterClassW, SetForegroundWindow, SetWindowLongPtrW,
+    TrackPopupMenu, TranslateMessage, UnregisterClassW, GWLP_USERDATA, HICON, IDI_APPLICATION,
+    IMAGE_ICON, LR_DEFAULTSIZE, LR_LOADFROMFILE, MF_STRING, MSG, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
+    WM_COMMAND, WM_DESTROY, WM_HOTKEY, WM_LBUTTONUP, WM_QUIT, WM_RBUTTONUP, WM_USER, WNDCLASSW,
 };
 
 const WM_TRAYICON: u32 = WM_USER + 20;
+const CMD_OPEN_SETTINGS: usize = 1000;
 const CMD_TOGGLE: usize = 1001;
 const CMD_EXIT: usize = 1002;
 
 fn to_wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+pub fn resolve_icon_path() -> Option<PathBuf> {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let beside = dir.join("localdictate.ico");
+            if beside.is_file() {
+                return Some(beside);
+            }
+            for ancestor in exe.ancestors() {
+                let staged = ancestor.join("dist-rust").join("localdictate.ico");
+                if staged.is_file() {
+                    return Some(staged);
+                }
+            }
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        let local = cwd.join("localdictate.ico");
+        if local.is_file() {
+            return Some(local);
+        }
+        let staged = cwd.join("dist-rust").join("localdictate.ico");
+        if staged.is_file() {
+            return Some(staged);
+        }
+    }
+    None
+}
+
+pub fn load_app_hicon() -> HICON {
+    unsafe {
+        if let Some(path) = resolve_icon_path() {
+            let wide = to_wide(&path.to_string_lossy());
+            let handle = LoadImageW(
+                std::ptr::null_mut(),
+                wide.as_ptr(),
+                IMAGE_ICON,
+                0,
+                0,
+                LR_LOADFROMFILE | LR_DEFAULTSIZE,
+            );
+            if !handle.is_null() {
+                return handle as HICON;
+            }
+        }
+        LoadIconW(std::ptr::null_mut(), IDI_APPLICATION)
+    }
 }
 
 pub fn parse_hotkey(spec: &str) -> Result<(u32, u32), String> {
@@ -351,12 +401,14 @@ pub fn paste_text(
 
 struct TrayCallbacks {
     on_toggle: Option<Callback>,
+    on_open_settings: Option<Callback>,
     on_exit: Option<Callback>,
 }
 
 pub struct SystemTrayIcon {
     tooltip: Mutex<String>,
     on_toggle: Option<Callback>,
+    on_open_settings: Option<Callback>,
     on_exit: Option<Callback>,
     hwnd: Arc<AtomicUsize>,
     thread_id: Arc<AtomicU32>,
@@ -365,9 +417,19 @@ pub struct SystemTrayIcon {
 
 impl SystemTrayIcon {
     pub fn new(tooltip: &str, on_toggle: Option<Callback>, on_exit: Option<Callback>) -> Self {
+        Self::new_with_settings(tooltip, on_toggle, None, on_exit)
+    }
+
+    pub fn new_with_settings(
+        tooltip: &str,
+        on_toggle: Option<Callback>,
+        on_open_settings: Option<Callback>,
+        on_exit: Option<Callback>,
+    ) -> Self {
         Self {
             tooltip: Mutex::new(tooltip.chars().take(127).collect()),
             on_toggle,
+            on_open_settings,
             on_exit,
             hwnd: Arc::new(AtomicUsize::new(0)),
             thread_id: Arc::new(AtomicU32::new(0)),
@@ -412,6 +474,7 @@ impl SystemTrayIcon {
             .map(|g| g.clone())
             .unwrap_or_else(|_| "LocalDictate (Idle)".to_string());
         let on_toggle = self.on_toggle.clone();
+        let on_open_settings = self.on_open_settings.clone();
         let on_exit = self.on_exit.clone();
         let hwnd_ref = Arc::clone(&self.hwnd);
         let tid_ref = Arc::clone(&self.thread_id);
@@ -453,7 +516,11 @@ impl SystemTrayIcon {
                     hinst,
                     std::ptr::null(),
                 );
-                let cb_box = Box::new(TrayCallbacks { on_toggle, on_exit });
+                let cb_box = Box::new(TrayCallbacks {
+                    on_toggle,
+                    on_open_settings,
+                    on_exit,
+                });
                 let cb_ptr = Box::into_raw(cb_box);
                 SetWindowLongPtrW(hwnd, GWLP_USERDATA, cb_ptr as isize);
                 hwnd_ref.store(hwnd as usize, Ordering::SeqCst);
@@ -464,7 +531,7 @@ impl SystemTrayIcon {
                 nid.uID = 1;
                 nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
                 nid.uCallbackMessage = WM_TRAYICON;
-                nid.hIcon = LoadIconW(std::ptr::null_mut(), IDI_APPLICATION);
+                nid.hIcon = load_app_hicon();
                 let wide_tip = to_wide(&initial_tip);
                 let copy_len = wide_tip.len().min(nid.szTip.len());
                 nid.szTip[..copy_len].copy_from_slice(&wide_tip[..copy_len]);
@@ -535,11 +602,19 @@ unsafe extern "system" fn tray_wnd_proc(
                 let cbs = &*cb_ptr;
                 let event = lparam as u32;
                 if event == WM_LBUTTONUP {
-                    dispatch_async(&cbs.on_toggle, "localdictate-tray-toggle");
+                    if cbs.on_open_settings.is_some() {
+                        dispatch_async(&cbs.on_open_settings, "localdictate-tray-open");
+                    } else {
+                        dispatch_async(&cbs.on_toggle, "localdictate-tray-toggle");
+                    }
                 } else if event == WM_RBUTTONUP {
                     let menu = CreatePopupMenu();
+                    let label_open = to_wide("Open LocalDictate");
                     let label_toggle = to_wide("Toggle Dictation");
                     let label_exit = to_wide("Exit");
+                    if cbs.on_open_settings.is_some() {
+                        AppendMenuW(menu, MF_STRING, CMD_OPEN_SETTINGS, label_open.as_ptr());
+                    }
                     AppendMenuW(menu, MF_STRING, CMD_TOGGLE, label_toggle.as_ptr());
                     AppendMenuW(menu, MF_STRING, CMD_EXIT, label_exit.as_ptr());
                     let mut pt: POINT = std::mem::zeroed();
@@ -563,7 +638,9 @@ unsafe extern "system" fn tray_wnd_proc(
             if !cb_ptr.is_null() {
                 let cbs = &*cb_ptr;
                 let cmd = wparam & 0xFFFF;
-                if cmd == CMD_TOGGLE {
+                if cmd == CMD_OPEN_SETTINGS {
+                    dispatch_async(&cbs.on_open_settings, "localdictate-tray-open");
+                } else if cmd == CMD_TOGGLE {
                     dispatch_async(&cbs.on_toggle, "localdictate-tray-toggle");
                 } else if cmd == CMD_EXIT {
                     PostQuitMessage(0);

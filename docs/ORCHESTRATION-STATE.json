@@ -1,8 +1,8 @@
 {
   "project": "LocalDictate",
-  "updated_at": "2026-12-07T23:02:00+05:30",
-  "phase": "M11_PYTHON_OPTIMIZED_AND_RUST_COMPLETE",
-  "weighted_readiness_pct": 97.0,
+  "updated_at": "2026-12-08T21:43:39+05:30",
+  "phase": "M12_LOCALDICTATE_V2_SUPERWHISPER_COMPLETE",
+  "weighted_readiness_pct": 99.0,
   "canonical_db": "~/.local-coder/learning.db",
   "final_consolidation_packet_id": "lp-20261207T162804-4f595b2d",
   "episodes_range": {"min_id": 571, "max_id": 620, "count": 50},
@@ -12,9 +12,11 @@
     "project_scoped": "supervised-experimental-0.10 (SUPERVISED + localdictate + low complexity)"
   },
   "verification": {
-    "localdictate_pytest": "71 passed, 1 skipped in 3.79s (0 failed; skipped=test_clipboard_round_trip_preserves_prior_content when OpenClipboard unavailable)",
-    "localdictate_rust_cargo_test": "9 passed, 0 failed in 1.35s",
-    "rust_release_binaries": "dist-rust/localdictate.exe (663040 B), dist-rust/localdictate-tray.exe (663040 B)",
+    "localdictate_pytest": "99 passed, 0 failed in 4.63s",
+    "localdictate_rust_cargo_test": "25 passed; 0 failed in 8.21s",
+    "localdictate_rust_clippy": "cargo clippy --all-targets -- -D warnings exited 0",
+    "rust_release_binaries": "dist-rust/localdictate.exe (2125824 B), dist-rust/localdictate-tray.exe (2125824 B)",
+    "rust_release_smoke_tests": "--check (ok: true, input_devices: 3, model_ready: true), --list-devices, --test-mic-ms 400 (12480 B, 6240 frames, 0.39s, ok: true), --transcribe-wav, --smoke-exit-ms 2500 (exit 0)",
     "win64_input_sizeof": 40,
     "py_compile": "27/27 files passed",
     "pip_check": "No broken requirements found",
@@ -32,7 +34,31 @@
     "I_local_coder_supervision": "CONSOLIDATED",
     "J_documentation": "COMPLETED",
     "K_performance": "VERIFIED",
-    "L_independent_reviewer": "PASSED"
+    "L_independent_reviewer": "PASSED",
+    "M_v2_wasapi_and_hooks": "VERIFIED",
+    "N_v2_webview2_ui_and_history": "COMPLETED",
+    "O_multi_provider_finalization": "COMPLETED"
+  },
+  "multi_provider_waves": {
+    "wave_1_antigravity": {
+      "provider": "gemini-pro-orchestrator-argon",
+      "threads": {
+        "thr_edt3wy26pm": "Python WASAPI capture + v2 config/modes schema",
+        "thr_j6kczcgfzi": "WebView2 HUD (hud.html) + 7-tab Settings (settings.html)",
+        "thr_mhg8na2a6w": "Rust WASAPI cpal, WH_KEYBOARD_LL hook, v2 modes, history.rs"
+      }
+    },
+    "wave_2_orchestrator": {
+      "owner": "main-orchestrator",
+      "scope": "rust/src/gui.rs, rust/src/app.rs, rust/src/platform.rs, bounded fallback + COM MTA fixes, dist-rust/ release staging"
+    },
+    "wave_3_finalization": {
+      "threads": {
+        "thr_uh9mverwkd": "acp-zcode / GLM-5.3-Flash — user/status docs",
+        "thr_f6f5i5xejt": "claude-code / claude-sonnet-5-5 — read-only Wave 3 audit (PASS)",
+        "thr_sw6wv75r2t": "acp-antigravity / gemini-4-hydrogen — M12 plan/register/state docs"
+      }
+    }
   },
   "review_archive": "LOCALDICTATE_SUPERVISED_DEVELOPMENT_REVIEW.zip",
   "audits": [
@@ -47,6 +73,13 @@
       "thread_id": "thr_gifass4uc5",
       "verdict": "PASS",
       "summary": "Verified all Wave 3 fixes read-only (64 passed, 1 skipped in 2.33s, INPUT=40B, py_compile 27/27, pip check clean); 0 blockers, 0 major, 0 minor."
+    },
+    {
+      "wave": "3_m12",
+      "thread_id": "thr_f6f5i5xejt",
+      "provider": "claude-code / claude-sonnet-5-5",
+      "verdict": "PASS",
+      "summary": "Wave 3 read-only audit of LocalDictate v2 returned PASS (97 Python non-mic tests passed, 24 Rust non-mic tests passed, 0 Clippy warnings); all 3 reported audit bugs (mic test leak on Settings close, stale UI shortcut reset defaults, and panic path strings in release exes) subsequently remediated with --remap-path-prefix rebuild."
     }
   ],
   "tasks": {
@@ -76,6 +109,16 @@
     "LD-PLT-001": {"status": "VERIFIED", "agent": "gemini", "retry_count": 0},
     "LD-PLT-002": {"status": "VERIFIED", "agent": "gemini", "retry_count": 0},
     "LD-PLT-003": {"status": "VERIFIED", "agent": "gemini", "retry_count": 0},
-    "LD-APP-001": {"status": "COMPLETED", "agent": "thr_areadipap3+gemini", "retry_count": 0}
+    "LD-APP-001": {"status": "COMPLETED", "agent": "thr_areadipap3+gemini", "retry_count": 0},
+    "LD-V2-AUD-001": {"status": "VERIFIED", "agent": "thr_mhg8na2a6w+orchestrator", "retry_count": 0},
+    "LD-V2-AUD-002": {"status": "VERIFIED", "agent": "thr_edt3wy26pm+orchestrator", "retry_count": 0},
+    "LD-V2-HKY-001": {"status": "VERIFIED", "agent": "thr_mhg8na2a6w", "retry_count": 0},
+    "LD-V2-CFG-001": {"status": "VERIFIED", "agent": "thr_edt3wy26pm+thr_mhg8na2a6w", "retry_count": 0},
+    "LD-V2-TXT-001": {"status": "VERIFIED", "agent": "thr_edt3wy26pm+thr_mhg8na2a6w", "retry_count": 0},
+    "LD-V2-GUI-001": {"status": "VERIFIED", "agent": "thr_j6kczcgfzi", "retry_count": 0},
+    "LD-V2-GUI-002": {"status": "VERIFIED", "agent": "main-orchestrator", "retry_count": 0},
+    "LD-V2-HIS-001": {"status": "VERIFIED", "agent": "thr_mhg8na2a6w", "retry_count": 0},
+    "LD-V2-INT-001": {"status": "VERIFIED", "agent": "main-orchestrator", "retry_count": 0},
+    "LD-V2-DOC-001": {"status": "COMPLETED", "agent": "thr_uh9mverwkd+thr_f6f5i5xejt+thr_sw6wv75r2t", "retry_count": 0}
   }
 }

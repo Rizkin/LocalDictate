@@ -10,6 +10,9 @@ from typing import Any
 
 from localdictate.platform.hotkey import parse_hotkey
 
+VALID_WINDOW_STYLES = frozenset({"classic", "mini", "none"})
+VALID_ACTIVE_MODES = frozenset({"voice_to_text", "message", "code", "custom"})
+
 
 def validate_sample_rate(sample_rate: int) -> bool:
     """Return True if sample_rate is a supported positive integer rate. (Primary fallback after LD-CFG-001)."""
@@ -48,6 +51,15 @@ class DictateConfig:
     preserve_clipboard: bool = True
     auto_paste: bool = True
     ensure_punctuation: bool = True
+    push_to_talk_hotkey: str = "ctrl+space"
+    toggle_hotkey: str = "ctrl+shift+space"
+    cancel_hotkey: str = "esc"
+    change_mode_hotkey: str = "ctrl+alt+k"
+    window_style: str = "classic"
+    active_mode: str = "voice_to_text"
+    input_device_name: str = ""
+    live_preview: bool = True
+    start_minimized: bool = False
 
     def validate(self) -> None:
         """Validate all configuration fields, raising ValueError on invalid values."""
@@ -64,6 +76,32 @@ class DictateConfig:
         if type(self.model_arch) is not int or self.model_arch < 0:
             raise ValueError(f"Unsupported model_arch: {self.model_arch!r}")
         parse_hotkey(self.hotkey)
+        for field_name in (
+            "push_to_talk_hotkey",
+            "toggle_hotkey",
+            "cancel_hotkey",
+            "change_mode_hotkey",
+        ):
+            val = getattr(self, field_name)
+            if not isinstance(val, str):
+                raise ValueError(f"{field_name} must be a string")
+            if val != "":
+                parse_hotkey(val)
+        if not isinstance(self.window_style, str) or self.window_style not in VALID_WINDOW_STYLES:
+            raise ValueError(f"Unsupported window_style: {self.window_style!r}")
+        if not isinstance(self.active_mode, str) or self.active_mode not in VALID_ACTIVE_MODES:
+            raise ValueError(f"Unsupported active_mode: {self.active_mode!r}")
+        if not isinstance(self.input_device_name, str):
+            raise ValueError("input_device_name must be a string")
+        for field_name in (
+            "preserve_clipboard",
+            "auto_paste",
+            "ensure_punctuation",
+            "live_preview",
+            "start_minimized",
+        ):
+            if type(getattr(self, field_name)) is not bool:
+                raise ValueError(f"{field_name} must be a bool")
         if not isinstance(self.model_path, str):
             raise ValueError("model_path must be a string")
         if not isinstance(self.vocabulary, dict) or any(
@@ -99,8 +137,19 @@ def load_config(path: str | Path) -> DictateConfig:
         "preserve_clipboard",
         "auto_paste",
         "ensure_punctuation",
+        "push_to_talk_hotkey",
+        "toggle_hotkey",
+        "cancel_hotkey",
+        "change_mode_hotkey",
+        "window_style",
+        "active_mode",
+        "input_device_name",
+        "live_preview",
+        "start_minimized",
     }
     kwargs: dict[str, Any] = {k: v for k, v in raw.items() if k in allowed}
+    if "hotkey" in kwargs and "toggle_hotkey" not in kwargs:
+        kwargs["toggle_hotkey"] = kwargs["hotkey"]
     if "fillers" in kwargs and isinstance(kwargs["fillers"], list):
         kwargs["fillers"] = tuple(str(item) for item in kwargs["fillers"])
     cfg = DictateConfig(**kwargs)

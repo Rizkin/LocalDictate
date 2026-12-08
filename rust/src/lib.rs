@@ -1,6 +1,9 @@
 pub mod app;
 pub mod audio;
 pub mod config;
+pub mod gui;
+pub mod history;
+pub mod hotkey_hook;
 pub mod moonshine;
 pub mod platform;
 pub mod state;

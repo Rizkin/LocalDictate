@@ -1,28 +1,25 @@
-# Test and Verification Report
+# Test and Verification Report (LocalDictate v2)
 
 ## 1. Python Automated Test Suite (`.venv`)
 
-Command:
-`LOCALDICTATE_TEST_WAV=<path_to_test_speech.wav> .venv\Scripts\pytest.exe tests -v`
-
-Result after M11 streaming & preload optimizations: **`71 passed, 1 skipped in 3.79s`** (`0 failed`, `0 warnings`).
-- **Single skipped test:** `tests/test_platform.py::test_clipboard_round_trip_preserves_prior_content` (`OpenClipboard` denied when the Windows session is screen-locked/unattended or inside an isolated `exebox-*` desktop; earlier unlocked interactive desktop runs passed).
-- **Deterministic Win32 / SendInput & Streaming verification:** `test_win32_input_struct_size_and_send_ctrl_v` (`sizeof(_INPUT) == 40`), `test_paste_text_copies_pastes_and_restores_on_error`, `test_win32_ctypes_signatures_configured`, `test_streaming_offline_transcription_matches_batch`, and `test_app_streaming_toggle_recording_and_preload` all passed.
+- **Full live run (`pytest tests -v`):** **`99 passed, 0 failed in 4.63s`** (executed with `LOCALDICTATE_TEST_WAV=<test_speech.wav>`), covering unit tests, config/v2 migration (`test_v2_roundtrip_and_legacy_v1_load`), mode-aware text cleaning (`test_transcript_cleaner_modes`), Win64 `INPUT` (`sizeof == 40`), clipboard/paste round-trip, offline Moonshine batch + streaming WAV checks, live WASAPI mic capture (`test_windows_mic_recorder_live_capture_no_hang`), and named WASAPI capture (`test_windows_mic_recorder_wasapi_named_device_resample_live`).
+- **Post-remediation non-mic regression (`pytest tests -v -k "not live_capture and not resample_live"`):** **`97 passed, 2 deselected, 0 failed in 4.57s`**.
 
 ## 2. Rust Automated Test Suite & Static Checks (`rust/`)
 
-Commands:
-- `cargo test --manifest-path rust\Cargo.toml -- --nocapture` -> **`9 passed; 0 failed` in `1.35s`** (covers `win64_input_sizeof_and_hotkeys`, `moonshine_c_struct_sizes_match_win64_abi`, `hotkey_and_tray_lifecycle`, `validators_and_config_roundtrip`, `valid_and_invalid_transitions`, `cleaner_pipeline_matches_python`, `buffer_math_and_pcm16`, and `offline_moonshine_batch_and_streaming_match`).
-- `cargo clippy --manifest-path rust\Cargo.toml --all-targets` -> exit `0`.
-- `cargo build --release --manifest-path rust\Cargo.toml` -> exit `0` (`localdictate.exe` and `localdictate-tray.exe` at `663,040` bytes each).
+- **Full live run (`cargo test --manifest-path rust\Cargo.toml -- --nocapture`):** **`25 passed; 0 failed in 8.21s`**, including `wasapi_mic_capture_no_hang` (`8,960` bytes captured in `300 ms`, `stop()` `20.6 ms`), `LinearResampler` (`48 kHz` / `44.1 kHz -> 16 kHz`), `hotkey_hook` (`WH_KEYBOARD_LL` PTT, repeat suppression, cancel, change mode, shortcut capture), `history_roundtrip_delete_clear_and_atomic_save`, `history_caps_at_500_entries`, `validators_and_config_roundtrip`, `legacy_json_and_shortcut_validation`, `dictation_modes_and_clean_for_mode`, `gui` payload/config tests, Win64 `INPUT` (`40` B), Moonshine C ABI structs, and `offline_moonshine_batch_and_streaming_match`.
+- **Post-remediation non-mic regression (`cargo test -- --skip wasapi_mic_capture_no_hang`):** **`24 passed; 0 failed; 1 filtered out in 2.15s`**.
+- **Clippy lint check (`cargo clippy --manifest-path rust\Cargo.toml --all-targets -- -D warnings`):** **Exit `0`** (`0` warnings, `0` errors).
+- **Release build with path remapping (`RUSTFLAGS="--remap-path-prefix=%USERPROFILE%=~ --remap-path-prefix=."`):** **`localdictate.exe` and `localdictate-tray.exe` (`2,125,824` bytes / `~2.03 MiB` each)** staged in `dist-rust\`. Byte scan verified **`0` personal username or local workspace path matches** inside either executable.
 
-## 3. Syntax, Packaging & Dependency Audit
+## 3. Syntax, Packaging, Dependency & Offline Asset Hygiene
 
-- **`py_compile`:** All `27` Python `.py` files compiled with exit code `0`.
-- **`pip check`:** `No broken requirements found.` (exit code `0`).
-- **Lean Runtime Compliance:** Python venv (`Python 3.13.3`) contains `moonshine-voice==0.1.6`, `pyperclip==1.11.0`, `numpy==2.5.5`, `sounddevice==0.5.6`, `pytest==9.2.0`, and editable `localdictate==0.1.0`. Zero PyTorch, Transformers, or `faster-whisper`.
+- **`py_compile`:** All **`27 / 27`** Python `.py` files under `localdictate/` and `tests/` compiled with exit `0`.
+- **`pip check`:** `No broken requirements found.` (exit `0`).
+- **Offline WebView2 assets (`rust/assets/hud.html` `42,438` B, `rust/assets/settings.html` `98,907` B):** Verified via Node static check — **`0` external `http(s)://` URLs**, **`0` `innerHTML` assignments**, **`0` personal paths**, and all `<script>` blocks pass `new Function(...)` syntax validation cleanly.
+- **Repository privacy scan:** `rg` scan across all tracked/candidate source, HTML, config, and documentation files returned **`0` personal local path or username matches**.
 
-## 4. Offline Moonshine v2 Small Streaming (`arch 4`, CPU) Benchmarks
+## 4. Offline Moonshine v2 Small Streaming (`arch 4`, CPU) Benchmarks (v1 Baseline)
 
 Model cache path:
 `%LOCALAPPDATA%\moonshine_voice\moonshine_voice\Cache\download.moonshine.ai\model\small-streaming-en\quantized_26_11_02` (`142,465,862` bytes / `135.87 MiB`).
@@ -30,30 +27,29 @@ Model cache path:
 - **Baseline Python Engine (`docs/moonshine-metrics.json`, `4.195 s` speech fixture):**
   - Cold init: `342.12 ms` | First transcribe: `381.21 ms` | Warm transcribe: `338.42 ms`
   - Idle RSS: `33.14 MiB` | Peak RSS: `327.88 MiB`
-- **Baseline Python `LocalDictateApp` (`transcribe_wav`):**
-  - Init: `114.09 ms` | First call: `923.94 ms` | Warm call: `349.50 ms` | Peak RSS: `325.71 MiB` | CLI `--transcribe-wav`: `995.32 ms`
 - **Optimized Python (zero-copy `f32` + streaming):**
-  - Load: `405.16 ms` (background preload on `start()`) | Warm batch: `294.55 ms` | Stream `finish_stream()`: **`2.21 ms`** | Idle RSS: `28.22 MiB` | Peak RSS: `323.79 MiB`
-- **Native Rust Release (`dist-rust\localdictate.exe` / `localdictate-tray.exe`):**
+  - Load: `405.16 ms` | Warm batch: `294.55 ms` | Stream `finish_stream()`: **`2.21 ms`** | Idle RSS: `28.22 MiB` | Peak RSS: `323.79 MiB`
+- **Native Rust Release (v1 measurement, pre-WebView2):**
   - Cold CLI `--check`: `178.07 ms` | Cold CLI `--transcribe-wav`: **`733.87 ms`**
-  - Load: **`352.66 ms`** (async preload on startup) | Warm batch: **`289.01 ms`** | Stream `finish_stream()`: **`2.15 ms`**
-  - Pre-load Idle RSS: **`6.36 MiB`** | Preloaded tray working set: `203.51 MiB` | Peak RSS: **`292.34 MiB`**
+  - Load: **`352.66 ms`** | Warm batch: **`289.01 ms`** | Stream `finish_stream()`: **`2.15 ms`** | Pre-load Idle RSS: **`6.36 MiB`** | Peak RSS: **`292.34 MiB`**
 
-## 5. Live CLI & GUI Tray Smoke Verification
+## 5. Live CLI & GUI Tray Smoke Verification (`dist-rust\`)
 
-- **Python CLI (`python -m localdictate`):** `--write-default-config`, `--check` (`"ok": true`, `3` input devices), `--list-devices`, and `--transcribe-wav` (`"Hello local dictate testing offline speech recognition."`) all exited `0`.
-- **Rust CLI (`dist-rust\localdictate.exe`):** `--config localdictate.config.json --check` (`178.07 ms`, exit `0`), `--list-devices` (exit `0`), `--transcribe-wav` (`733.87 ms`, exit `0`), and `--benchmark-wav` (exit `0`) all passed.
-- **Native Rust Tray Smoke Check (`dist-rust\localdictate-tray.exe --config localdictate.config.json --run`):** Stayed running after `1.5 s` (`203.51 MiB` preloaded working set), registered `.` (`VK_OEM_PERIOD`) hotkey, then terminated cleanly in smoke test.
+- **`localdictate.exe --config localdictate.config.json --check`:** `{"config_error": null, "config_valid": true, "devices_error": null, "input_devices": 3, "model_ready": true, "ok": true, "state": "IDLE"}` (exit `0`).
+- **`localdictate.exe --list-devices`:** Enumerated `3` WASAPI input endpoints (`Microphone Array (Realtek(R) Audio)`, `Microphone (USB 2.0 Camera)`, `Microphone (2- JBL FREE WFH Wireless)`) (exit `0`).
+- **`localdictate.exe --test-mic-ms 400`:** `{"ok": true, "bytes": 12480, "frames": 6240, "duration_seconds": 0.39, "levels_count": 64, "max_level": 0.0467}` (exit `0`).
+- **`localdictate.exe --transcribe-wav <test_speech.wav>`:** `"Hello local dictate testing offline speech recognition."` (exit `0`).
+- **`localdictate-tray.exe --config localdictate.config.json --run --smoke-exit-ms 2500`:** Launched WebView2 HUD/Settings + tray + `WH_KEYBOARD_LL` hook cleanly and exited with code **`0`**.
 
-## 6. Local Coder Regression Verification (`local-coder`)
+## 6. Independent Audit History & Wave 3 Remediation
 
-- `pytest tests -q` in `local-coder`: **`246 passed, 8 skipped, 25 subtests passed in 31.44s`** (exit `0`; `0` failures). `scheduling.probe(..., lightweight=True)` cut probe RAM delta from `0.683 GiB` to `0.023 GiB`.
+- **Wave 3 (`thr_sawri37jw3`, M11, archived):** Identified 2 Win64 `ctypes` ABI blockers and 7 minor findings; all resolved.
+- **Wave 3b (`thr_gifass4uc5`, M11, archived):** Returned **PASS** (`0` blockers, `0` major, `0` minor).
+- **Wave 3 M12 (`thr_f6f5i5xejt`, `claude-code / claude-sonnet-5-5`, archived):** Returned **VERDICT: PASS** (`97` Python non-mic tests passed, `24` Rust non-mic tests passed, `0` Clippy warnings). Its 2 major + UI findings (plus ZCode's shortcut reset check) were subsequently fixed and verified:
+  1. **Settings close mic leak:** `rust/src/gui.rs` now stops `mic_monitor`, zeroes `mic_rms_bits` / `mic_bins`, and cancels shortcut capture on `CloseRequested`.
+  2. **Stale UI shortcut reset defaults:** `rust/assets/settings.html` `SHORTCUT_ROWS` and fallback config now match `config.rs` (`push_to_talk_hotkey: "ctrl+space"`, `toggle_hotkey: "ctrl+shift+space"`).
+  3. **Panic path strings in `.exe` binaries:** Rebuilt with `--remap-path-prefix` (`0` personal username or workspace paths in `dist-rust\*.exe`).
 
-## 7. Independent Audit History (Wave 3 & Wave 3b)
+## 7. Scope Limitations / Remaining Operator Actions
 
-- **Wave 3 (`thr_sawri37jw3`, archived):** Identified 2 Win64 `ctypes` ABI blockers and 7 minor findings (100% pass on DB reconciliation, feedback, Moonshine compliance, Local Coder invariants). All findings resolved.
-- **Wave 3b (`thr_gifass4uc5`, archived):** Returned **PASS** (`0` blockers, `0` major, `0` minor).
-
-## 8. Scope Limitations / Remaining Operator Actions
-
-Interactive live human voice capture (`--run` + `.` hotkey into a physical mic) and interactive cross-window `SendInput` Ctrl+V paste into a focused editor window require an unlocked interactive desktop session and live voice input.
+Interactive visual inspection of the floating HUD waveforms/Mode Switcher, Settings UI click-through, physical Push-to-Talk key hold/release, and cross-window `SendInput` Ctrl+V paste into an external editor require an unlocked desktop session and live human speech.

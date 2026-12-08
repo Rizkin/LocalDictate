@@ -274,3 +274,17 @@ def test_app_streaming_toggle_recording_and_preload() -> None:
         assert app.state == IDLE
     finally:
         app.stop()
+
+
+def test_app_wires_input_device_name_and_active_mode() -> None:
+    app = LocalDictateApp(
+        config=DictateConfig(
+            input_device_name="My Mic",
+            active_mode="code",
+            auto_paste=False,
+        ),
+        transcriber=_MockTranscriber("um print hello"),
+    )
+    assert app.recorder.device_name == "My Mic"
+    assert app.cleaner.mode == "code"
+    assert app.process_audio(b"\x01\x00" * 160, paste=False) == "Print hello"

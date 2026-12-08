@@ -31,3 +31,20 @@ Total tasks: **27** (**19** delegable Level 0–2 atomic tasks: `9` verified & i
 | LD-PLT-002 | Hotkey | `localdictate/platform/hotkey.py` (Win32 `RegisterHotKey`) | Platform | No | Primary | Completed & Live Hotkey Listener Tested |
 | LD-PLT-003 | Tray | `localdictate/platform/tray.py` (64-bit Win32 `Shell_NotifyIconW`) | Platform | No | Primary | Completed & Live Tray Lifecycle Tested |
 | LD-APP-001 | Lifecycle | `localdictate/app.py` & `__main__.py` (`LocalDictateApp`, CLI, `last_audio_stats`) | Architecture | No | Primary (`thr_areadipap3` + Gemini) | Completed & E2E Verified |
+
+## M12 — LocalDictate v2 (Superwhisper-Inspired Edition) Tasks
+
+Total M12 tasks: **10** (multi-provider parallel offload across Antigravity Wave 1, Main Orchestrator Wave 2, and Wave 3 finalization/audit).
+
+| ID | Feature | Module / Scope | Complexity | Eligible | Strategy | Final Status |
+|---|---|---|---|---|---|---|
+| LD-V2-AUD-001 | Rust Audio | `rust/src/audio.rs` (`cpal 0.18` WASAPI, `2.5 s` bounded fallback, `LinearResampler` `48/44.1 kHz -> 16 kHz`, 64-bin levels, `MicLevelMonitor`) | Platform | No | Wave 1 (`thr_mhg8na2a6w`) + Wave 2 Orchestrator | Completed & Verified (`cargo test`, `--test-mic-ms 400`) |
+| LD-V2-AUD-002 | Python Audio | `localdictate/audio/capture.py` (`sounddevice` WASAPI-first, worker COM MTA `CoInitializeEx`, `2.5 s` bounded timeout + fallback) | Platform | No | Wave 1 (`thr_edt3wy26pm`) + Wave 2 Orchestrator | Completed & Verified (`pytest`) |
+| LD-V2-HKY-001 | Global Hook | `rust/src/hotkey_hook.rs` (`WH_KEYBOARD_LL`, ignores `LLKHF_INJECTED`, PTT hold/release, `ctrl+shift+space`/`.`, `Esc`, `ctrl+alt+k`, shortcut capture) | Platform | No | Wave 1 (`thr_mhg8na2a6w`) | Completed & Verified (`cargo test`, `clippy`) |
+| LD-V2-CFG-001 | v2 Config | `rust/src/config.rs`, `localdictate/config.py` (v2 shortcut/UI/device fields backward-compatible with v1 `hotkey`) | Level 2/3 | No | Wave 1 (`thr_edt3wy26pm`, `thr_mhg8na2a6w`) | Completed & Verified (`pytest`, `cargo test`) |
+| LD-V2-TXT-001 | v2 Modes | `rust/src/text.rs`, `localdictate/text/cleaner.py` (4 modes: `voice_to_text`, `message`, `code`, `custom`) | Level 2/3 | No | Wave 1 (`thr_edt3wy26pm`, `thr_mhg8na2a6w`) | Completed & Verified (`pytest`, `cargo test`) |
+| LD-V2-GUI-001 | Desktop UI | `rust/assets/hud.html` (Classic 60-bar waveform + control dock, Live Preview, 4-row Mode Switcher, Mini pill, Processing, Error) & `rust/assets/settings.html` (7-tab desktop center) | UI/WebView2 | No | Wave 1 (`thr_j6kczcgfzi`) | Completed & Verified (`--smoke-exit-ms 2500`) |
+| LD-V2-GUI-002 | WebView2 Host | `rust/src/gui.rs`, `rust/src/app.rs`, `rust/src/platform.rs` (`tao 0.38` + `wry 0.58`, `WS_EX_TOPMOST \| WS_EX_TOOLWINDOW \| WS_EX_NOACTIVATE`, `SW_SHOWNOACTIVATE`, minimize-to-tray on close) | Platform/UI | No | Wave 2 (Main Orchestrator) | Completed & Verified (`--smoke-exit-ms 2500`) |
+| LD-V2-HIS-001 | History | `rust/src/history.rs` (`%LOCALAPPDATA%\LocalDictate\history.json`, atomic save, 500-entry cap) | Level 2 | No | Wave 1 (`thr_mhg8na2a6w`) | Completed & Verified (`cargo test`) |
+| LD-V2-INT-001 | Release Staging | `dist-rust/localdictate.exe`, `dist-rust/localdictate-tray.exe` (`2,125,824` B each) + CLI/GUI live smoke suite | Release/QA | No | Wave 2 (Main Orchestrator) | Completed & Smoke Tested (exit `0`) |
+| LD-V2-DOC-001 | Wave 3 Docs & Audit | User/status docs (`thr_uh9mverwkd`), read-only Wave 3 audit (`thr_f6f5i5xejt`), M12 plan/register/state docs (`thr_sw6wv75r2t`), verification report & remediation (orchestrator) | Docs/Audit | No | Wave 3 Multi-Provider | Completed |

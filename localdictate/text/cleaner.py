@@ -22,10 +22,12 @@ class TranscriptCleaner:
         fillers: Iterable[str] = ("um", "uh", "er"),
         vocabulary: Mapping[str, str] | None = None,
         ensure_punctuation: bool = True,
+        mode: str = "voice_to_text",
     ) -> None:
         self.fillers: tuple[str, ...] = tuple(fillers)
         self.vocabulary: dict[str, str] = dict(vocabulary) if vocabulary is not None else {}
         self.ensure_punctuation: bool = bool(ensure_punctuation)
+        self.mode: str = mode
 
     def clean(self, text: str) -> str:
         """Run the full text-cleaning pipeline on a transcript string."""
@@ -42,6 +44,6 @@ class TranscriptCleaner:
 
         cleaned = collapse_spaces(cleaned)
         cleaned = capitalize_first(cleaned)
-        if self.ensure_punctuation:
+        if self.ensure_punctuation and self.mode != "code":
             cleaned = ensure_terminal_punctuation(cleaned)
         return cleaned

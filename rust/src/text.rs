@@ -1,5 +1,43 @@
 use std::collections::BTreeMap;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DictationMode {
+    #[default]
+    VoiceToText,
+    Message,
+    Code,
+    Custom,
+}
+
+impl DictationMode {
+    pub fn from_str_id(id: &str) -> Self {
+        match id.trim().to_ascii_lowercase().as_str() {
+            "message" => Self::Message,
+            "code" => Self::Code,
+            "custom" => Self::Custom,
+            _ => Self::VoiceToText,
+        }
+    }
+
+    pub fn as_str_id(self) -> &'static str {
+        match self {
+            Self::VoiceToText => "voice_to_text",
+            Self::Message => "message",
+            Self::Code => "code",
+            Self::Custom => "custom",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            Self::VoiceToText => Self::Message,
+            Self::Message => Self::Code,
+            Self::Code => Self::Custom,
+            Self::Custom => Self::VoiceToText,
+        }
+    }
+}
+
 pub fn normalize_newlines(text: &str) -> String {
     text.replace("\r\n", "\n").replace('\r', "\n")
 }
@@ -58,6 +96,14 @@ pub fn apply_vocab_entry(text: &str, source: &str, target: &str) -> String {
     }
 }
 
+fn strip_single_trailing_period(text: &str) -> String {
+    if text.ends_with('.') && !text.ends_with("..") {
+        text[..text.len() - 1].trim_end().to_string()
+    } else {
+        text.to_string()
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct TranscriptCleaner {
     pub fillers: Vec<String>,
@@ -76,7 +122,7 @@ impl Default for TranscriptCleaner {
 }
 
 impl TranscriptCleaner {
-    pub fn clean(&self, raw: &str) -> String {
+    fn clean_base(&self, raw: &str) -> String {
         let mut s = normalize_newlines(raw);
         let words: Vec<&str> = s.split_whitespace().collect();
         let filtered = strip_fillers(&words, &self.fillers);
@@ -86,15 +132,41 @@ impl TranscriptCleaner {
                 s = apply_vocab_entry(&s, &key, val);
             }
         }
-        s = collapse_spaces(&s);
+        collapse_spaces(&s)
+    }
+
+    pub fn clean(&self, raw: &str) -> String {
+        let s = self.clean_base(raw);
         if s.is_empty() {
             return String::new();
         }
-        s = capitalize_first(&s);
+        let s = capitalize_first(&s);
         if self.ensure_punctuation {
-            s = ensure_terminal_punctuation(&s);
+            ensure_terminal_punctuation(&s)
+        } else {
+            s
         }
-        s
+    }
+
+    pub fn clean_for_mode(&self, raw: &str, mode: DictationMode) -> String {
+        match mode {
+            DictationMode::VoiceToText | DictationMode::Custom => self.clean(raw),
+            DictationMode::Message => {
+                let s = self.clean_base(raw);
+                if s.is_empty() {
+                    return String::new();
+                }
+                let s = capitalize_first(&s);
+                strip_single_trailing_period(&s)
+            }
+            DictationMode::Code => {
+                let s = self.clean_base(raw);
+                if s.is_empty() {
+                    return String::new();
+                }
+                strip_single_trailing_period(&s)
+            }
+        }
     }
 }
 
@@ -118,5 +190,50 @@ mod tests {
             cleaner.clean("Um hello local dictate testing offline speech recognition"),
             "Hello local dictate testing offline speech recognition."
         );
+    }
+
+    #[test]
+    fn dictation_modes_and_clean_for_mode() {
+        assert_eq!(DictationMode::from_str_id("voice_to_text"), DictationMode::VoiceToText);
+        assert_eq!(DictationMode::from_str_id("MESSAGE"), DictationMode::Message);
+        assert_eq!(DictationMode::from_str_id("code"), DictationMode::Code);
+        assert_eq!(DictationMode::from_str_id("custom"), DictationMode::Custom);
+        assert_eq!(DictationMode::from_str_id("unknown"), DictationMode::VoiceToText);
+
+        assert_eq!(DictationMode::VoiceToText.next(), DictationMode::Message);
+        assert_eq!(DictationMode::Message.next(), DictationMode::Code);
+        assert_eq!(DictationMode::Code.next(), DictationMode::Custom);
+        assert_eq!(DictationMode::Custom.next(), DictationMode::VoiceToText);
+
+        let cleaner = TranscriptCleaner::default();
+        assert_eq!(
+            cleaner.clean_for_mode("um hey there.", DictationMode::VoiceToText),
+            "Hey there."
+        );
+        assert_eq!(
+            cleaner.clean_for_mode("um hey there.", DictationMode::Message),
+            "Hey there"
+        );
+        assert_eq!(
+            cleaner.clean_for_mode("hey there!", DictationMode::Message),
+            "Hey there!"
+        );
+        assert_eq!(
+            cleaner.clean_for_mode("wait...", DictationMode::Message),
+            "Wait..."
+        );
+        assert_eq!(
+            cleaner.clean_for_mode("um getUserById.", DictationMode::Code),
+            "getUserById"
+        );
+        assert_eq!(
+            cleaner.clean_for_mode("fooBar", DictationMode::Code),
+            "fooBar"
+        );
+        assert_eq!(
+            cleaner.clean_for_mode("um custom text", DictationMode::Custom),
+            "Custom text."
+        );
+        assert_eq!(cleaner.clean_for_mode("   ", DictationMode::Code), "");
     }
 }

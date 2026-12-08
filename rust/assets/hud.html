@@ -1,0 +1,1513 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>LocalDictate HUD</title>
+<style>
+  :root {
+    --font-ui: 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif;
+    --font-mono: 'Cascadia Mono', 'Consolas', monospace;
+    --shell-bg: linear-gradient(180deg, #26262B 0%, #202024 100%);
+    --dock-bg: #18181B;
+    --row-bg: #1B1B1F;
+    --row-hover: #2E2E34;
+    --row-active: #26262C;
+    --keycap-bg: #38383C;
+    --text-primary: #F5F5F7;
+    --text-secondary: #A1A1AA;
+    --text-muted: #7C7C82;
+    --accent-red: #FF453A;
+    --accent-cyan: #32ADE6;
+    --accent-green: #30D158;
+    --card-border: rgba(0, 0, 0, 0.65);
+    --card-rim: rgba(255, 255, 255, 0.12);
+  }
+
+  * {
+    box-sizing: border-box;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    background: transparent;
+    overflow: hidden;
+    user-select: none;
+    font-family: var(--font-ui);
+    color: var(--text-primary);
+  }
+
+  body.with-backdrop {
+    background:
+      radial-gradient(120% 100% at 50% 0%, #090d2d 0%, #1d2153 42%, #6d5aa3 82%, #8b72b8 100%);
+  }
+
+  .hud-root {
+    padding: 10px;
+    display: inline-flex;
+    align-items: flex-start;
+    justify-content: flex-start;
+  }
+
+  .hidden {
+    display: none !important;
+  }
+
+  /* Shared Dark Glass Shell */
+  .hud-card {
+    position: relative;
+    background: var(--shell-bg);
+    border: 1px solid var(--card-border);
+    box-shadow:
+      inset 0 0 0 1px var(--card-rim),
+      0 16px 36px rgba(0, 0, 0, 0.52),
+      0 3px 10px rgba(0, 0, 0, 0.34);
+    overflow: hidden;
+  }
+
+  /* Classic Card: 448 x 136 */
+  .classic-card {
+    width: 448px;
+    height: 136px;
+    border-radius: 26px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    transition: border-color 0.18s ease, box-shadow 0.18s ease;
+  }
+
+  .classic-card.state-error {
+    border-color: rgba(255, 69, 58, 0.85);
+    box-shadow:
+      inset 0 0 0 1px rgba(255, 69, 58, 0.45),
+      0 0 0 2px rgba(255, 69, 58, 0.18),
+      0 16px 36px rgba(0, 0, 0, 0.52);
+  }
+
+  .collapse-btn {
+    position: absolute;
+    top: 12px;
+    right: 12px;
+    z-index: 5;
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    border: none;
+    border-radius: 999px;
+    background: transparent;
+    color: var(--text-muted);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: background-color 0.14s ease, color 0.14s ease, transform 0.12s ease;
+  }
+
+  .collapse-btn:hover {
+    background: #303036;
+    color: #F2F2F7;
+  }
+
+  .collapse-btn:active {
+    transform: scale(0.94);
+  }
+
+  .collapse-btn svg {
+    width: 15px;
+    height: 15px;
+    display: block;
+  }
+
+  /* Upper Stage (Waveform / Live Preview / Processing / Error) */
+  .classic-stage {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 6px 20px 0 20px;
+  }
+
+  #classic-wave {
+    width: 408px;
+    height: 64px;
+    display: block;
+  }
+
+  .processing-pill {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    transform: translate(-50%, -50%);
+    padding: 4px 12px;
+    border-radius: 999px;
+    background: rgba(24, 24, 27, 0.94);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.55);
+    font-size: 12px;
+    font-weight: 500;
+    letter-spacing: 0.01em;
+    color: #D9E5F5;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    pointer-events: none;
+  }
+
+  .processing-pill .proc-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--accent-cyan);
+    box-shadow: 0 0 8px rgba(50, 173, 230, 0.85);
+    animation: pulse-cyan 1.15s ease-in-out infinite;
+  }
+
+  /* Live Transcription Preview */
+  .live-preview-box {
+    width: 100%;
+    height: 100%;
+    max-height: 68px;
+    padding: 12px 24px 6px 0;
+    /* Account for .classic-stage 20px right padding + 24px extra = 44px clearance from right card edge */
+    overflow-y: auto;
+    scrollbar-width: none;
+    font-size: 15.5px;
+    font-weight: 500;
+    line-height: 1.38;
+    color: var(--text-primary);
+    letter-spacing: -0.006em;
+    word-break: break-word;
+  }
+
+  .live-preview-box::-webkit-scrollbar {
+    display: none;
+  }
+
+  .eq-cursor {
+    display: inline-flex;
+    align-items: center;
+    gap: 2.2px;
+    margin-left: 7px;
+    vertical-align: middle;
+    height: 14px;
+    transform: translateY(-1px);
+  }
+
+  .eq-cursor span {
+    display: block;
+    width: 2.2px;
+    border-radius: 999px;
+    background: #F5F5F7;
+    animation: eq-bounce 0.85s ease-in-out infinite;
+  }
+
+  .eq-cursor span:nth-child(1) {
+    height: 6px;
+    animation-delay: 0s;
+  }
+
+  .eq-cursor span:nth-child(2) {
+    height: 12px;
+    animation-delay: 0.16s;
+  }
+
+  .eq-cursor span:nth-child(3) {
+    height: 8px;
+    animation-delay: 0.32s;
+  }
+
+  @keyframes eq-bounce {
+    0%, 100% { transform: scaleY(0.45); opacity: 0.78; }
+    50% { transform: scaleY(1.0); opacity: 1; }
+  }
+
+  /* Error Banner inside Classic Stage */
+  .error-box {
+    width: 100%;
+    padding: 10px 24px 4px 0;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .error-icon {
+    width: 24px;
+    height: 24px;
+    flex-shrink: 0;
+    border-radius: 999px;
+    background: rgba(255, 69, 58, 0.16);
+    border: 1px solid rgba(255, 69, 58, 0.45);
+    color: var(--accent-red);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .error-icon svg {
+    width: 14px;
+    height: 14px;
+  }
+
+  .error-message {
+    font-size: 13px;
+    font-weight: 500;
+    line-height: 1.35;
+    color: #FFD6D3;
+    overflow: hidden;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+  }
+
+  /* Bottom Recessed Dock (40px tall, 14px radius) */
+  .hud-dock {
+    height: 40px;
+    margin: 0 10px 10px 10px;
+    padding: 0 10px;
+    border-radius: 14px;
+    background: var(--dock-bg);
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.05);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+
+  .mode-pill-btn {
+    height: 28px;
+    padding: 0 8px 0 6px;
+    border: none;
+    border-radius: 9px;
+    background: transparent;
+    color: #A2A2AA;
+    font-family: inherit;
+    font-size: 13.5px;
+    font-weight: 500;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    cursor: pointer;
+    transition: background-color 0.14s ease, color 0.14s ease;
+    min-width: 0;
+  }
+
+  .mode-pill-btn:hover {
+    background: rgba(255, 255, 255, 0.06);
+    color: #F2F2F7;
+  }
+
+  .mode-icon-wrap {
+    width: 15px;
+    height: 15px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: #8E8E96;
+    flex-shrink: 0;
+  }
+
+  .mode-pill-btn:hover .mode-icon-wrap {
+    color: #D4D4DC;
+  }
+
+  .mode-icon-wrap svg {
+    width: 15px;
+    height: 15px;
+    display: block;
+  }
+
+  .mode-label {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .live-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    flex-shrink: 0;
+    background: var(--accent-green);
+  }
+
+  .live-dot.recording {
+    background: var(--accent-red);
+    box-shadow: 0 0 6px rgba(255, 69, 58, 0.85);
+    animation: pulse-red 1.2s ease-in-out infinite;
+  }
+
+  .live-dot.processing {
+    background: var(--accent-cyan);
+    box-shadow: 0 0 6px rgba(50, 173, 230, 0.85);
+    animation: pulse-cyan 1.1s ease-in-out infinite;
+  }
+
+  .live-dot.error {
+    background: var(--accent-red);
+    box-shadow: 0 0 6px rgba(255, 69, 58, 0.9);
+  }
+
+  .dock-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 14px;
+    flex-shrink: 0;
+  }
+
+  .dock-action-btn {
+    border: none;
+    background: transparent;
+    padding: 3px 4px;
+    margin: 0;
+    border-radius: 8px;
+    color: #9A9AA2;
+    font-family: inherit;
+    font-size: 13px;
+    font-weight: 500;
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    cursor: pointer;
+    transition: background-color 0.14s ease, color 0.14s ease;
+  }
+
+  .dock-action-btn:hover {
+    background: rgba(255, 255, 255, 0.05);
+    color: #F2F2F7;
+  }
+
+  .keycaps {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .keycap {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 24px;
+    min-width: 24px;
+    padding: 0 7px;
+    border-radius: 6px;
+    background: var(--keycap-bg);
+    color: #F2F2F7;
+    font-family: var(--font-ui);
+    font-size: 11.5px;
+    font-weight: 600;
+    line-height: 1;
+    letter-spacing: 0.01em;
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.10),
+      0 1px 2px rgba(0, 0, 0, 0.45);
+  }
+
+  /* Mode Switcher Overlay: 448 x 236 */
+  .modes-card {
+    width: 448px;
+    height: 236px;
+    border-radius: 26px;
+    padding: 10px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+  }
+
+  .modes-list {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .mode-row {
+    width: 100%;
+    height: 40px;
+    padding: 0 12px;
+    border: none;
+    border-radius: 12px;
+    background: var(--row-bg);
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.03);
+    color: #E8E8EE;
+    font-family: inherit;
+    font-size: 14px;
+    font-weight: 500;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    cursor: pointer;
+    transition: background-color 0.12s ease, box-shadow 0.12s ease;
+  }
+
+  .mode-row:hover,
+  .mode-row.focused {
+    background: var(--row-hover);
+  }
+
+  .mode-row.active {
+    background: var(--row-active);
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+  }
+
+  .mode-row.active.focused,
+  .mode-row.active:hover {
+    background: var(--row-hover);
+  }
+
+  .mode-row-left {
+    display: inline-flex;
+    align-items: center;
+    gap: 11px;
+  }
+
+  .mode-row-icon {
+    width: 16px;
+    height: 16px;
+    color: #8E8E96;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .mode-row.active .mode-row-icon,
+  .mode-row:hover .mode-row-icon,
+  .mode-row.focused .mode-row-icon {
+    color: #D4D4DC;
+  }
+
+  .mode-row-icon svg {
+    width: 15px;
+    height: 15px;
+    display: block;
+  }
+
+  .mode-row-right {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 24px;
+    height: 24px;
+  }
+
+  .check-icon {
+    width: 15px;
+    height: 15px;
+    color: #F5F5F7;
+  }
+
+  .modes-dock {
+    margin: 4px 0 0 0;
+  }
+
+  .brand-mark {
+    width: 18px;
+    height: 18px;
+    color: #7E7E86;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    margin-left: 2px;
+  }
+
+  .brand-mark svg {
+    width: 16px;
+    height: 16px;
+    display: block;
+  }
+
+  .hint-bar {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    color: #9A9AA2;
+    font-size: 12.5px;
+    font-weight: 500;
+  }
+
+  .hint-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    border: none;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    padding: 2px 3px;
+    border-radius: 6px;
+    cursor: pointer;
+  }
+
+  .hint-group:hover {
+    color: #F2F2F7;
+    background: rgba(255, 255, 255, 0.05);
+  }
+
+  /* Mini Pill Variant: 132 x 38 */
+  .mini-card {
+    width: 132px;
+    height: 38px;
+    border-radius: 19px;
+    padding: 0 10px 0 11px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    cursor: pointer;
+    transition: transform 0.12s ease, background-color 0.14s ease;
+  }
+
+  .mini-card:hover {
+    background: linear-gradient(180deg, #2A2A30 0%, #232328 100%);
+  }
+
+  .mini-card.state-error {
+    border-color: rgba(255, 69, 58, 0.85);
+    box-shadow:
+      inset 0 0 0 1px rgba(255, 69, 58, 0.45),
+      0 10px 26px rgba(0, 0, 0, 0.50);
+  }
+
+  .mini-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    flex-shrink: 0;
+    background: var(--accent-red);
+    box-shadow: 0 0 8px rgba(255, 69, 58, 0.85);
+    animation: pulse-red 1.2s ease-in-out infinite;
+  }
+
+  .mini-dot.processing {
+    background: var(--accent-cyan);
+    box-shadow: 0 0 8px rgba(50, 173, 230, 0.90);
+    animation: pulse-cyan 1.05s ease-in-out infinite;
+  }
+
+  .mini-dot.error {
+    background: var(--accent-red);
+    box-shadow: 0 0 8px rgba(255, 69, 58, 0.95);
+    animation: none;
+  }
+
+  #mini-wave {
+    width: 64px;
+    height: 22px;
+    display: block;
+    flex-shrink: 0;
+  }
+
+  .mini-expand-btn {
+    width: 20px;
+    height: 20px;
+    padding: 0;
+    border: none;
+    border-radius: 999px;
+    background: transparent;
+    color: #7C7C82;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: color 0.14s ease, background-color 0.14s ease;
+  }
+
+  .mini-card:hover .mini-expand-btn,
+  .mini-expand-btn:hover {
+    color: #F2F2F7;
+    background: rgba(255, 255, 255, 0.08);
+  }
+
+  .mini-expand-btn svg {
+    width: 12px;
+    height: 12px;
+    display: block;
+  }
+
+  @keyframes pulse-red {
+    0%, 100% { opacity: 1; transform: scale(1); }
+    50% { opacity: 0.55; transform: scale(0.86); }
+  }
+
+  @keyframes pulse-cyan {
+    0%, 100% { opacity: 1; transform: scale(1); }
+    50% { opacity: 0.50; transform: scale(0.85); }
+  }
+</style>
+</head>
+<body>
+<div class="hud-root">
+
+  <!-- 1. Classic Floating HUD Card (448 x 136) -->
+  <div id="classic-card" class="hud-card classic-card">
+    <button id="collapse-btn" class="collapse-btn" type="button" title="Switch to Mini HUD">
+      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+        <polyline points="6.5 2.5 6.5 6.5 2.5 6.5"></polyline>
+        <line x1="2.2" y1="2.2" x2="6.4" y2="6.4"></line>
+        <polyline points="9.5 13.5 9.5 9.5 13.5 9.5"></polyline>
+        <line x1="13.8" y1="13.8" x2="9.6" y2="9.6"></line>
+      </svg>
+    </button>
+
+    <div class="classic-stage">
+      <canvas id="classic-wave"></canvas>
+
+      <div id="processing-pill" class="processing-pill hidden">
+        <span class="proc-dot"></span>
+        <span>Transcribing...</span>
+      </div>
+
+      <div id="live-preview-box" class="live-preview-box hidden">
+        <span id="live-preview-text"></span><span class="eq-cursor" aria-hidden="true"><span></span><span></span><span></span></span>
+      </div>
+
+      <div id="error-box" class="error-box hidden">
+        <div class="error-icon">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="8" cy="8" r="6.2"></circle>
+            <line x1="8" y1="5" x2="8" y2="8.6"></line>
+            <circle cx="8" cy="11.2" r="0.6" fill="currentColor"></circle>
+          </svg>
+        </div>
+        <div id="error-message" class="error-message"></div>
+      </div>
+    </div>
+
+    <div class="hud-dock">
+      <button id="mode-pill-btn" class="mode-pill-btn" type="button" title="Change mode">
+        <span id="mode-pill-icon" class="mode-icon-wrap"></span>
+        <span id="mode-pill-label" class="mode-label">Voice to text</span>
+        <span id="live-dot" class="live-dot recording"></span>
+      </button>
+
+      <div class="dock-actions">
+        <button id="stop-btn" class="dock-action-btn" type="button">
+          <span id="stop-btn-label">Release</span>
+          <span id="stop-keycaps" class="keycaps"></span>
+        </button>
+
+        <button id="cancel-btn" class="dock-action-btn" type="button">
+          <span id="cancel-btn-label">Cancel</span>
+          <span id="cancel-keycaps" class="keycaps"></span>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 2. Mode Switcher Overlay Card (448 x 236) -->
+  <div id="modes-card" class="hud-card modes-card hidden">
+    <div id="modes-list" class="modes-list"></div>
+
+    <div class="hud-dock modes-dock">
+      <div class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round">
+          <path d="M9 3.2L14.8 13.5C15.2 14.2 14.7 15 13.9 15H4.1C3.3 15 2.8 14.2 3.2 13.5L9 3.2Z"></path>
+        </svg>
+      </div>
+
+      <div class="hint-bar">
+        <span class="keycaps">
+          <span class="keycap">&uarr;</span>
+          <span class="keycap">&darr;</span>
+        </span>
+        <button id="modes-select-btn" class="hint-group" type="button">
+          <span>Select</span>
+          <span class="keycap">&crarr;</span>
+        </button>
+        <button id="modes-back-btn" class="hint-group" type="button">
+          <span>Back</span>
+          <span class="keycap">esc</span>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 3. Mini Pill Variant (132 x 38) -->
+  <div id="mini-card" class="hud-card mini-card hidden" title="Expand Classic HUD">
+    <span id="mini-dot" class="mini-dot"></span>
+    <canvas id="mini-wave"></canvas>
+    <button id="mini-expand-btn" class="mini-expand-btn" type="button" title="Expand Classic HUD">
+      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+        <polyline points="10.5 2.5 13.5 2.5 13.5 5.5"></polyline>
+        <line x1="9.2" y1="6.8" x2="13.4" y2="2.6"></line>
+        <polyline points="5.5 13.5 2.5 13.5 2.5 10.5"></polyline>
+        <line x1="6.8" y1="9.2" x2="2.6" y2="13.4"></line>
+      </svg>
+    </button>
+  </div>
+
+</div>
+
+<script>
+(function () {
+  'use strict';
+
+  var BAR_COUNT_CLASSIC = 60;
+  var BAR_COUNT_MINI = 14;
+  var HOST_PRESENT = Boolean(window.ipc && typeof window.ipc.postMessage === 'function');
+  var SVG_NS = document.querySelector('svg').namespaceURI;
+
+  function escapeHtml(str) {
+    return String(str == null ? '' : str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  var MODES = [
+    { id: 'voice_to_text', label: 'Voice to text', key: '1' },
+    { id: 'message', label: 'Message', key: '2' },
+    { id: 'code', label: 'Code', key: '3' },
+    { id: 'custom', label: 'Custom', key: '4' }
+  ];
+
+  function createModeSvg(modeId) {
+    var svg = document.createElementNS(SVG_NS, 'svg');
+    svg.setAttribute('viewBox', '0 0 16 16');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', '1.5');
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+
+    if (modeId === 'message') {
+      var p = document.createElementNS(SVG_NS, 'path');
+      p.setAttribute('d', 'M8 2.4C4.6 2.4 2 4.6 2 7.4C2 8.9 2.7 10.2 3.9 11.1L3.3 13.4L5.8 12.2C6.5 12.4 7.2 12.5 8 12.5C11.4 12.5 14 10.3 14 7.4C14 4.6 11.4 2.4 8 2.4Z');
+      p.setAttribute('fill', 'currentColor');
+      p.setAttribute('stroke', 'none');
+      svg.appendChild(p);
+      return svg;
+    }
+
+    if (modeId === 'code') {
+      var l1 = document.createElementNS(SVG_NS, 'polyline');
+      l1.setAttribute('points', '5.5 4.5 2 8 5.5 11.5');
+      var l2 = document.createElementNS(SVG_NS, 'polyline');
+      l2.setAttribute('points', '10.5 4.5 14 8 10.5 11.5');
+      var l3 = document.createElementNS(SVG_NS, 'line');
+      l3.setAttribute('x1', '9.2');
+      l3.setAttribute('y1', '3.5');
+      l3.setAttribute('x2', '6.8');
+      l3.setAttribute('y2', '12.5');
+      svg.appendChild(l1);
+      svg.appendChild(l2);
+      svg.appendChild(l3);
+      return svg;
+    }
+
+    if (modeId === 'custom') {
+      var rect = document.createElementNS(SVG_NS, 'rect');
+      rect.setAttribute('x', '2.5');
+      rect.setAttribute('y', '2.5');
+      rect.setAttribute('width', '11');
+      rect.setAttribute('height', '11');
+      rect.setAttribute('rx', '2.6');
+      rect.setAttribute('stroke-dasharray', '2.4 2.1');
+      svg.appendChild(rect);
+      return svg;
+    }
+
+    // Default: voice_to_text mic icon
+    var cap = document.createElementNS(SVG_NS, 'rect');
+    cap.setAttribute('x', '6');
+    cap.setAttribute('y', '2');
+    cap.setAttribute('width', '4');
+    cap.setAttribute('height', '7.2');
+    cap.setAttribute('rx', '2');
+    var arc = document.createElementNS(SVG_NS, 'path');
+    arc.setAttribute('d', 'M3.8 7.6C3.8 9.9 5.7 11.8 8 11.8C10.3 11.8 12.2 9.9 12.2 7.6');
+    var stem = document.createElementNS(SVG_NS, 'line');
+    stem.setAttribute('x1', '8');
+    stem.setAttribute('y1', '11.8');
+    stem.setAttribute('x2', '8');
+    stem.setAttribute('y2', '14');
+    var base = document.createElementNS(SVG_NS, 'line');
+    base.setAttribute('x1', '5.8');
+    base.setAttribute('y1', '14');
+    base.setAttribute('x2', '10.2');
+    base.setAttribute('y2', '14');
+    svg.appendChild(cap);
+    svg.appendChild(arc);
+    svg.appendChild(stem);
+    svg.appendChild(base);
+    return svg;
+  }
+
+  function createCheckSvg() {
+    var svg = document.createElementNS(SVG_NS, 'svg');
+    svg.setAttribute('class', 'check-icon');
+    svg.setAttribute('viewBox', '0 0 16 16');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', '2.1');
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+    var pl = document.createElementNS(SVG_NS, 'polyline');
+    pl.setAttribute('points', '3.2 8.4 6.5 11.7 12.8 4.6');
+    svg.appendChild(pl);
+    return svg;
+  }
+
+  function getQueryParam(name) {
+    try {
+      var params = new URLSearchParams(window.location.search);
+      if (params.has(name)) {
+        return params.get(name);
+      }
+      var hash = (window.location.hash || '').replace(/^#/, '');
+      if (hash) {
+        var hp = new URLSearchParams(hash);
+        if (hp.has(name)) {
+          return hp.get(name);
+        }
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  var state = {
+    phase: 'recording',
+    window_style: 'classic',
+    mode_switcher_open: false,
+    active_mode: 'voice_to_text',
+    partial_text: '',
+    live_preview: true,
+    is_push_to_talk: true,
+    stop_hotkey: 'ctrl+space',
+    cancel_hotkey: 'esc',
+    error: '',
+    levels: new Array(BAR_COUNT_CLASSIC).fill(0)
+  };
+
+  var demoMode = !HOST_PRESENT;
+  var demoView = 'classic';
+  var focusedModeIndex = 0;
+
+  var currentClassic = new Float32Array(BAR_COUNT_CLASSIC);
+  var targetClassic = new Float32Array(BAR_COUNT_CLASSIC);
+  var currentMini = new Float32Array(BAR_COUNT_MINI);
+  var targetMini = new Float32Array(BAR_COUNT_MINI);
+
+  var els = {
+    classicCard: document.getElementById('classic-card'),
+    modesCard: document.getElementById('modes-card'),
+    miniCard: document.getElementById('mini-card'),
+    collapseBtn: document.getElementById('collapse-btn'),
+    classicWave: document.getElementById('classic-wave'),
+    miniWave: document.getElementById('mini-wave'),
+    processingPill: document.getElementById('processing-pill'),
+    livePreviewBox: document.getElementById('live-preview-box'),
+    livePreviewText: document.getElementById('live-preview-text'),
+    errorBox: document.getElementById('error-box'),
+    errorMessage: document.getElementById('error-message'),
+    modePillBtn: document.getElementById('mode-pill-btn'),
+    modePillIcon: document.getElementById('mode-pill-icon'),
+    modePillLabel: document.getElementById('mode-pill-label'),
+    liveDot: document.getElementById('live-dot'),
+    stopBtn: document.getElementById('stop-btn'),
+    stopBtnLabel: document.getElementById('stop-btn-label'),
+    stopKeycaps: document.getElementById('stop-keycaps'),
+    cancelBtn: document.getElementById('cancel-btn'),
+    cancelBtnLabel: document.getElementById('cancel-btn-label'),
+    cancelKeycaps: document.getElementById('cancel-keycaps'),
+    modesList: document.getElementById('modes-list'),
+    modesSelectBtn: document.getElementById('modes-select-btn'),
+    modesBackBtn: document.getElementById('modes-back-btn'),
+    miniDot: document.getElementById('mini-dot'),
+    miniExpandBtn: document.getElementById('mini-expand-btn')
+  };
+
+  function sendIpc(payload) {
+    if (HOST_PRESENT) {
+      try {
+        window.ipc.postMessage(JSON.stringify(payload));
+      } catch (_) {}
+      return;
+    }
+    // Standalone interactive preview state transitions
+    if (!payload || !payload.cmd) {
+      return;
+    }
+    if (payload.cmd === 'set_window_style') {
+      state.window_style = payload.style === 'mini' ? 'mini' : 'classic';
+      state.mode_switcher_open = false;
+      renderAll();
+    } else if (payload.cmd === 'open_mode_switcher') {
+      state.mode_switcher_open = true;
+      syncFocusedIndexToActive();
+      renderAll();
+    } else if (payload.cmd === 'close_mode_switcher') {
+      state.mode_switcher_open = false;
+      renderAll();
+    } else if (payload.cmd === 'select_mode') {
+      if (MODES.some(function (m) { return m.id === payload.mode; })) {
+        state.active_mode = payload.mode;
+      }
+      state.mode_switcher_open = false;
+      renderAll();
+    } else if (payload.cmd === 'stop_recording') {
+      state.phase = 'processing';
+      renderAll();
+      setTimeout(function () {
+        if (demoMode && state.phase === 'processing') {
+          state.phase = 'recording';
+          renderAll();
+        }
+      }, 1200);
+    } else if (payload.cmd === 'cancel_recording') {
+      state.phase = 'recording';
+      state.error = '';
+      state.partial_text = '';
+      state.mode_switcher_open = false;
+      renderAll();
+    }
+  }
+
+  function formatKeyToken(raw) {
+    var tok = String(raw || '').trim();
+    if (!tok) {
+      return '';
+    }
+    var low = tok.toLowerCase();
+    var map = {
+      ctrl: 'Ctrl',
+      control: 'Ctrl',
+      lctrl: 'Ctrl',
+      rctrl: 'Ctrl',
+      alt: 'Alt',
+      option: 'Alt',
+      shift: 'Shift',
+      win: 'Win',
+      meta: 'Win',
+      super: 'Win',
+      space: 'Space',
+      ' ': 'Space',
+      esc: 'esc',
+      escape: 'esc',
+      enter: '\u21B5',
+      return: '\u21B5',
+      tab: 'Tab',
+      backspace: 'Backspace',
+      period: '.',
+      comma: ',',
+      slash: '/'
+    };
+    if (Object.prototype.hasOwnProperty.call(map, low)) {
+      return map[low];
+    }
+    if (tok.length === 1) {
+      return tok === '.' || tok === ',' || tok === '/' ? tok : tok.toUpperCase();
+    }
+    if (/^f\d{1,2}$/i.test(tok)) {
+      return tok.toUpperCase();
+    }
+    return tok.charAt(0).toUpperCase() + tok.slice(1);
+  }
+
+  function renderKeycaps(container, combo, fallbackText) {
+    while (container.firstChild) {
+      container.removeChild(container.firstChild);
+    }
+    var text = String(combo || '').trim();
+    var parts = [];
+    if (text === '+') {
+      parts = ['+'];
+    } else if (text) {
+      parts = text.split('+').map(function (p) { return p.trim(); }).filter(Boolean);
+    }
+    if (!parts.length && fallbackText) {
+      parts = [fallbackText];
+    }
+    parts.forEach(function (part) {
+      var cap = document.createElement('span');
+      cap.className = 'keycap';
+      cap.textContent = formatKeyToken(part);
+      container.appendChild(cap);
+    });
+  }
+
+  function resampleLevels(levels, targetCount) {
+    var out = new Float32Array(targetCount);
+    if (!Array.isArray(levels) || levels.length === 0) {
+      return out;
+    }
+    var n = levels.length;
+    for (var i = 0; i < targetCount; i++) {
+      var pos = (i / Math.max(1, targetCount - 1)) * (n - 1);
+      var lo = Math.floor(pos);
+      var hi = Math.min(n - 1, lo + 1);
+      var t = pos - lo;
+      var a = Number(levels[lo]) || 0;
+      var b = Number(levels[hi]) || 0;
+      var val = a + (b - a) * t;
+      out[i] = Math.max(0, Math.min(1, val));
+    }
+    return out;
+  }
+
+  function syncFocusedIndexToActive() {
+    var idx = MODES.findIndex(function (m) { return m.id === state.active_mode; });
+    focusedModeIndex = idx >= 0 ? idx : 0;
+  }
+
+  function getModeInfo(id) {
+    for (var i = 0; i < MODES.length; i++) {
+      if (MODES[i].id === id) {
+        return MODES[i];
+      }
+    }
+    return MODES[0];
+  }
+
+  function renderModesList() {
+    while (els.modesList.firstChild) {
+      els.modesList.removeChild(els.modesList.firstChild);
+    }
+    MODES.forEach(function (mode, index) {
+      var row = document.createElement('button');
+      row.type = 'button';
+      row.className = 'mode-row';
+      if (mode.id === state.active_mode) {
+        row.classList.add('active');
+      }
+      if (index === focusedModeIndex) {
+        row.classList.add('focused');
+      }
+
+      var left = document.createElement('span');
+      left.className = 'mode-row-left';
+
+      var iconWrap = document.createElement('span');
+      iconWrap.className = 'mode-row-icon';
+      iconWrap.appendChild(createModeSvg(mode.id));
+
+      var label = document.createElement('span');
+      label.textContent = mode.label;
+
+      left.appendChild(iconWrap);
+      left.appendChild(label);
+
+      var right = document.createElement('span');
+      right.className = 'mode-row-right';
+      if (mode.id === state.active_mode) {
+        right.appendChild(createCheckSvg());
+      } else {
+        var badge = document.createElement('span');
+        badge.className = 'keycap';
+        badge.textContent = mode.key;
+        right.appendChild(badge);
+      }
+
+      row.appendChild(left);
+      row.appendChild(right);
+
+      row.addEventListener('mouseenter', function () {
+        focusedModeIndex = index;
+        updateFocusedRowClass();
+      });
+
+      row.addEventListener('click', function () {
+        sendIpc({ cmd: 'select_mode', mode: mode.id });
+      });
+
+      els.modesList.appendChild(row);
+    });
+  }
+
+  function updateFocusedRowClass() {
+    var rows = els.modesList.querySelectorAll('.mode-row');
+    for (var i = 0; i < rows.length; i++) {
+      if (i === focusedModeIndex) {
+        rows[i].classList.add('focused');
+      } else {
+        rows[i].classList.remove('focused');
+      }
+    }
+  }
+
+  function renderAll() {
+    var switcherOpen = Boolean(state.mode_switcher_open);
+    var isMini = state.window_style === 'mini' && !switcherOpen;
+    var isClassic = !switcherOpen && !isMini;
+
+    els.modesCard.classList.toggle('hidden', !switcherOpen);
+    els.miniCard.classList.toggle('hidden', !isMini);
+    els.classicCard.classList.toggle('hidden', !isClassic);
+
+    if (switcherOpen) {
+      renderModesList();
+      return;
+    }
+
+    var phase = state.phase || 'recording';
+    var isError = phase === 'error';
+    var isProcessing = phase === 'processing';
+    var partial = String(state.partial_text || '');
+    var showPreview = !isError && !isProcessing && Boolean(state.live_preview) && partial.trim().length > 0;
+
+    if (isMini) {
+      els.miniCard.classList.toggle('state-error', isError);
+      els.miniDot.className = 'mini-dot';
+      if (isProcessing) {
+        els.miniDot.classList.add('processing');
+      } else if (isError) {
+        els.miniDot.classList.add('error');
+      }
+      return;
+    }
+
+    // Classic card updates
+    els.classicCard.classList.toggle('state-error', isError);
+
+    els.classicWave.classList.toggle('hidden', showPreview || isError);
+    els.processingPill.classList.toggle('hidden', !isProcessing);
+    els.livePreviewBox.classList.toggle('hidden', !showPreview);
+    els.errorBox.classList.toggle('hidden', !isError);
+
+    if (showPreview) {
+      els.livePreviewText.textContent = partial;
+      els.livePreviewBox.scrollTop = els.livePreviewBox.scrollHeight;
+    }
+
+    if (isError) {
+      els.errorMessage.textContent = String(state.error || 'Recording error occurred.');
+      els.stopBtn.classList.add('hidden');
+      els.cancelBtnLabel.textContent = 'Dismiss';
+    } else {
+      els.stopBtn.classList.remove('hidden');
+      els.stopBtnLabel.textContent = state.is_push_to_talk ? 'Release' : 'Stop';
+      els.cancelBtnLabel.textContent = 'Cancel';
+    }
+
+    var modeInfo = getModeInfo(state.active_mode);
+    while (els.modePillIcon.firstChild) {
+      els.modePillIcon.removeChild(els.modePillIcon.firstChild);
+    }
+    els.modePillIcon.appendChild(createModeSvg(modeInfo.id));
+    els.modePillLabel.textContent = modeInfo.label;
+
+    els.liveDot.className = 'live-dot';
+    if (phase === 'recording') {
+      els.liveDot.classList.add('recording');
+    } else if (phase === 'processing') {
+      els.liveDot.classList.add('processing');
+    } else if (phase === 'error') {
+      els.liveDot.classList.add('error');
+    }
+
+    renderKeycaps(els.stopKeycaps, state.stop_hotkey, 'Ctrl+Space');
+    renderKeycaps(els.cancelKeycaps, state.cancel_hotkey, 'esc');
+  }
+
+  function applyLevels(levels) {
+    state.levels = Array.isArray(levels) ? levels : [];
+    targetClassic = resampleLevels(state.levels, BAR_COUNT_CLASSIC);
+    targetMini = resampleLevels(state.levels, BAR_COUNT_MINI);
+  }
+
+  // Drawing Helpers
+  function prepareCanvas(canvas, cssW, cssH) {
+    var dpr = window.devicePixelRatio || 1;
+    var reqW = Math.round(cssW * dpr);
+    var reqH = Math.round(cssH * dpr);
+    if (canvas.width !== reqW || canvas.height !== reqH) {
+      canvas.width = reqW;
+      canvas.height = reqH;
+    }
+    var ctx = canvas.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, cssW, cssH);
+    return ctx;
+  }
+
+  function drawRoundedBar(ctx, x, cy, w, h, color) {
+    var r = Math.min(w * 0.5, h * 0.5);
+    var y = cy - h * 0.5;
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.roundRect(x, y, w, h, r);
+    ctx.fill();
+  }
+
+  function mixColor(t, isProcessing, shimmerPhase) {
+    var clamped = Math.max(0, Math.min(1, t));
+    if (isProcessing) {
+      var wave = 0.5 + 0.5 * Math.sin(shimmerPhase);
+      var r = Math.round(126 + 90 * wave);
+      var g = Math.round(145 + 88 * wave);
+      var b = Math.round(175 + 75 * wave);
+      return 'rgb(' + r + ',' + g + ',' + b + ')';
+    }
+    // #6C6C72 (108,108,114) -> #F2F2F7 (242,242,247)
+    var cr = Math.round(108 + (242 - 108) * clamped);
+    var cg = Math.round(108 + (242 - 108) * clamped);
+    var cb = Math.round(114 + (247 - 114) * clamped);
+    return 'rgb(' + cr + ',' + cg + ',' + cb + ')';
+  }
+
+  function renderClassicWave(nowMs) {
+    var cssW = 408;
+    var cssH = 64;
+    var ctx = prepareCanvas(els.classicWave, cssW, cssH);
+    var barW = 2.5;
+    var gap = 3.5;
+    var count = BAR_COUNT_CLASSIC;
+    var totalW = count * barW + (count - 1) * gap;
+    var startX = (cssW - totalW) * 0.5;
+    var cy = cssH * 0.5;
+    var maxH = 54;
+    var isProcessing = state.phase === 'processing';
+
+    for (var i = 0; i < count; i++) {
+      var tVal = targetClassic[i];
+      if (isProcessing) {
+        var wave = 0.16 + 0.14 * Math.sin(nowMs * 0.006 - i * 0.24);
+        tVal = Math.max(tVal * 0.25, wave);
+      }
+      var rate = tVal > currentClassic[i] ? 0.34 : 0.16;
+      currentClassic[i] += (tVal - currentClassic[i]) * rate;
+
+      var hann = 0.5 * (1 - Math.cos((2 * Math.PI * i) / (count - 1)));
+      var envelope = 0.10 + 0.90 * hann;
+      if (isProcessing) {
+        var distFromCenter = Math.abs(i - (count - 1) * 0.5) / 11;
+        envelope *= Math.min(1, 0.28 + 0.72 * Math.min(1, distFromCenter));
+      }
+      var amp = currentClassic[i] * envelope;
+      var h = barW + amp * (maxH - barW);
+      if (amp < 0.018 && !isProcessing) {
+        h = barW;
+      }
+
+      var intensity = Math.min(1, amp * 1.45);
+      var color = mixColor(intensity, isProcessing, nowMs * 0.0055 - i * 0.22);
+      drawRoundedBar(ctx, startX + i * (barW + gap), cy, barW, h, color);
+    }
+  }
+
+  function renderMiniWave(nowMs) {
+    var cssW = 64;
+    var cssH = 22;
+    var ctx = prepareCanvas(els.miniWave, cssW, cssH);
+    var barW = 2.2;
+    var gap = 2.4;
+    var count = BAR_COUNT_MINI;
+    var totalW = count * barW + (count - 1) * gap;
+    var startX = (cssW - totalW) * 0.5;
+    var cy = cssH * 0.5;
+    var maxH = 18;
+    var isProcessing = state.phase === 'processing';
+
+    for (var i = 0; i < count; i++) {
+      var tVal = targetMini[i];
+      if (isProcessing) {
+        tVal = 0.22 + 0.18 * Math.sin(nowMs * 0.007 - i * 0.45);
+      }
+      var rate = tVal > currentMini[i] ? 0.36 : 0.18;
+      currentMini[i] += (tVal - currentMini[i]) * rate;
+
+      var hann = 0.5 * (1 - Math.cos((2 * Math.PI * i) / (count - 1)));
+      var envelope = 0.18 + 0.82 * hann;
+      var amp = currentMini[i] * envelope;
+      var h = barW + amp * (maxH - barW);
+      if (amp < 0.02 && !isProcessing) {
+        h = barW;
+      }
+      var intensity = Math.min(1, amp * 1.4);
+      var color = mixColor(intensity, isProcessing, nowMs * 0.006 - i * 0.4);
+      drawRoundedBar(ctx, startX + i * (barW + gap), cy, barW, h, color);
+    }
+  }
+
+  function generateSyntheticVoice(nowMs) {
+    var t = nowMs * 0.001;
+    var arr = new Array(BAR_COUNT_CLASSIC);
+    for (var i = 0; i < BAR_COUNT_CLASSIC; i++) {
+      var u = i / (BAR_COUNT_CLASSIC - 1);
+      var p1 = Math.sin(u * 15.0 - t * 4.2) * 0.5 + 0.5;
+      var p2 = Math.sin(u * 29.0 + t * 6.8) * 0.5 + 0.5;
+      var p3 = Math.cos(u * 8.5 - t * 2.6) * 0.5 + 0.5;
+      var burst = Math.pow(p1 * 0.55 + p2 * 0.30 + p3 * 0.15, 1.8);
+      arr[i] = Math.max(0.02, Math.min(0.95, burst * 0.92));
+    }
+    return arr;
+  }
+
+  function tick(nowMs) {
+    if (demoMode && state.phase === 'recording' && !state.mode_switcher_open) {
+      if (demoView === 'waiting') {
+        applyLevels(new Array(BAR_COUNT_CLASSIC).fill(0));
+      } else {
+        applyLevels(generateSyntheticVoice(nowMs));
+      }
+    }
+
+    if (!els.classicCard.classList.contains('hidden') && !els.classicWave.classList.contains('hidden')) {
+      renderClassicWave(nowMs);
+    }
+    if (!els.miniCard.classList.contains('hidden')) {
+      renderMiniWave(nowMs);
+    }
+
+    window.requestAnimationFrame(tick);
+  }
+
+  // Public Host API
+  window.hudUpdate = function (next) {
+    if (!next || typeof next !== 'object') {
+      return;
+    }
+    demoMode = false;
+    var prevOpen = state.mode_switcher_open;
+    Object.keys(next).forEach(function (k) {
+      if (next[k] !== undefined) {
+        state[k] = next[k];
+      }
+    });
+    if (Array.isArray(next.levels)) {
+      applyLevels(next.levels);
+    }
+    if (!prevOpen && state.mode_switcher_open) {
+      syncFocusedIndexToActive();
+    }
+    renderAll();
+  };
+
+  window.hudLevels = function (levels) {
+    applyLevels(levels);
+  };
+
+  // Event Wiring
+  els.collapseBtn.addEventListener('click', function (ev) {
+    ev.stopPropagation();
+    sendIpc({ cmd: 'set_window_style', style: 'mini' });
+  });
+
+  els.modePillBtn.addEventListener('click', function () {
+    sendIpc({ cmd: 'open_mode_switcher' });
+  });
+
+  els.stopBtn.addEventListener('click', function () {
+    sendIpc({ cmd: 'stop_recording' });
+  });
+
+  els.cancelBtn.addEventListener('click', function () {
+    sendIpc({ cmd: 'cancel_recording' });
+  });
+
+  els.modesSelectBtn.addEventListener('click', function () {
+    var mode = MODES[focusedModeIndex] || MODES[0];
+    sendIpc({ cmd: 'select_mode', mode: mode.id });
+  });
+
+  els.modesBackBtn.addEventListener('click', function () {
+    sendIpc({ cmd: 'close_mode_switcher' });
+  });
+
+  els.miniCard.addEventListener('click', function () {
+    sendIpc({ cmd: 'set_window_style', style: 'classic' });
+  });
+
+  els.miniExpandBtn.addEventListener('click', function (ev) {
+    ev.stopPropagation();
+    sendIpc({ cmd: 'set_window_style', style: 'classic' });
+  });
+
+  window.addEventListener('keydown', function (ev) {
+    if (!state.mode_switcher_open) {
+      return;
+    }
+    if (ev.key === 'ArrowDown') {
+      ev.preventDefault();
+      focusedModeIndex = (focusedModeIndex + 1) % MODES.length;
+      updateFocusedRowClass();
+    } else if (ev.key === 'ArrowUp') {
+      ev.preventDefault();
+      focusedModeIndex = (focusedModeIndex - 1 + MODES.length) % MODES.length;
+      updateFocusedRowClass();
+    } else if (ev.key === 'Enter') {
+      ev.preventDefault();
+      var chosen = MODES[focusedModeIndex] || MODES[0];
+      sendIpc({ cmd: 'select_mode', mode: chosen.id });
+    } else if (ev.key === 'Escape') {
+      ev.preventDefault();
+      sendIpc({ cmd: 'close_mode_switcher' });
+    } else if (ev.key >= '1' && ev.key <= '4') {
+      ev.preventDefault();
+      var idx = parseInt(ev.key, 10) - 1;
+      if (MODES[idx]) {
+        sendIpc({ cmd: 'select_mode', mode: MODES[idx].id });
+      }
+    }
+  });
+
+  // Initialize from standalone query/hash params
+  if (getQueryParam('backdrop') === '1') {
+    document.body.classList.add('with-backdrop');
+  }
+
+  var viewParam = getQueryParam('view');
+  if (!HOST_PRESENT) {
+    demoView = viewParam || 'classic';
+    if (demoView === 'waiting') {
+      state.phase = 'recording';
+      state.active_mode = 'voice_to_text';
+      state.is_push_to_talk = false;
+      state.stop_hotkey = 'ctrl+space';
+      state.levels = new Array(BAR_COUNT_CLASSIC).fill(0);
+    } else if (demoView === 'preview') {
+      state.phase = 'recording';
+      state.active_mode = 'voice_to_text';
+      state.is_push_to_talk = false;
+      state.stop_hotkey = 'ctrl+space';
+      state.live_preview = true;
+      state.partial_text = "Let's reschedule to two o'clock tomorrow. That's something that we can't";
+    } else if (demoView === 'modes') {
+      state.mode_switcher_open = true;
+      state.active_mode = 'voice_to_text';
+      syncFocusedIndexToActive();
+    } else if (demoView === 'mini') {
+      state.window_style = 'mini';
+      state.phase = 'recording';
+      var seedMini = generateSyntheticVoice(420);
+      applyLevels(seedMini);
+      currentMini = targetMini.slice();
+    } else if (demoView === 'processing') {
+      state.phase = 'processing';
+      state.active_mode = 'message';
+      state.is_push_to_talk = false;
+    } else if (demoView === 'error') {
+      state.phase = 'error';
+      state.active_mode = 'voice_to_text';
+      state.error = 'Microphone unavailable — check audio input device in Sound settings.';
+    } else {
+      state.phase = 'recording';
+      state.active_mode = 'message';
+      state.is_push_to_talk = false;
+      state.stop_hotkey = 'ctrl+space';
+      var seedClassic = generateSyntheticVoice(420);
+      applyLevels(seedClassic);
+      currentClassic = targetClassic.slice();
+    }
+  } else {
+    renderAll();
+  }
+
+  renderAll();
+  window.requestAnimationFrame(tick);
+
+  if (HOST_PRESENT) {
+    sendIpc({ cmd: 'hud_ready' });
+  }
+})();
+</script>
+</body>
+</html>

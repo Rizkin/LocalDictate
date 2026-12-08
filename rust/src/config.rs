@@ -3,9 +3,16 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
+use crate::hotkey_hook::parse_shortcut;
 use crate::platform::parse_hotkey;
 
 pub const DEFAULT_HOTKEY: &str = "ctrl+shift+space";
+pub const DEFAULT_PUSH_TO_TALK_HOTKEY: &str = "ctrl+space";
+pub const DEFAULT_TOGGLE_HOTKEY: &str = "ctrl+shift+space";
+pub const DEFAULT_CANCEL_HOTKEY: &str = "esc";
+pub const DEFAULT_CHANGE_MODE_HOTKEY: &str = "ctrl+alt+k";
+pub const DEFAULT_WINDOW_STYLE: &str = "classic";
+pub const DEFAULT_ACTIVE_MODE: &str = "voice_to_text";
 pub const DEFAULT_SAMPLE_RATE: u32 = 16_000;
 pub const DEFAULT_CHANNELS: u16 = 1;
 pub const DEFAULT_SAMPLE_WIDTH: u16 = 2;
@@ -32,6 +39,27 @@ pub fn validate_positive_seconds(seconds: f64) -> bool {
 
 fn default_hotkey() -> String {
     DEFAULT_HOTKEY.to_string()
+}
+fn default_push_to_talk_hotkey() -> String {
+    DEFAULT_PUSH_TO_TALK_HOTKEY.to_string()
+}
+fn default_toggle_hotkey() -> String {
+    DEFAULT_TOGGLE_HOTKEY.to_string()
+}
+fn default_cancel_hotkey() -> String {
+    DEFAULT_CANCEL_HOTKEY.to_string()
+}
+fn default_change_mode_hotkey() -> String {
+    DEFAULT_CHANGE_MODE_HOTKEY.to_string()
+}
+fn default_window_style() -> String {
+    DEFAULT_WINDOW_STYLE.to_string()
+}
+fn default_active_mode() -> String {
+    DEFAULT_ACTIVE_MODE.to_string()
+}
+fn default_empty_string() -> String {
+    String::new()
 }
 fn default_sample_rate() -> u32 {
     DEFAULT_SAMPLE_RATE
@@ -60,11 +88,32 @@ fn default_fillers() -> Vec<String> {
 fn default_true() -> bool {
     true
 }
+fn default_false() -> bool {
+    false
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DictateConfig {
     #[serde(default = "default_hotkey")]
     pub hotkey: String,
+    #[serde(default = "default_push_to_talk_hotkey")]
+    pub push_to_talk_hotkey: String,
+    #[serde(default = "default_toggle_hotkey")]
+    pub toggle_hotkey: String,
+    #[serde(default = "default_cancel_hotkey")]
+    pub cancel_hotkey: String,
+    #[serde(default = "default_change_mode_hotkey")]
+    pub change_mode_hotkey: String,
+    #[serde(default = "default_window_style")]
+    pub window_style: String,
+    #[serde(default = "default_active_mode")]
+    pub active_mode: String,
+    #[serde(default = "default_empty_string")]
+    pub input_device_name: String,
+    #[serde(default = "default_true")]
+    pub live_preview: bool,
+    #[serde(default = "default_false")]
+    pub start_minimized: bool,
     #[serde(default = "default_sample_rate")]
     pub sample_rate: u32,
     #[serde(default = "default_channels")]
@@ -95,6 +144,15 @@ impl Default for DictateConfig {
     fn default() -> Self {
         Self {
             hotkey: default_hotkey(),
+            push_to_talk_hotkey: default_push_to_talk_hotkey(),
+            toggle_hotkey: default_toggle_hotkey(),
+            cancel_hotkey: default_cancel_hotkey(),
+            change_mode_hotkey: default_change_mode_hotkey(),
+            window_style: default_window_style(),
+            active_mode: default_active_mode(),
+            input_device_name: default_empty_string(),
+            live_preview: true,
+            start_minimized: false,
             sample_rate: default_sample_rate(),
             channels: default_channels(),
             sample_width: default_sample_width(),
@@ -126,6 +184,16 @@ impl DictateConfig {
             return Err(format!("Unsupported max_seconds: {}", self.max_seconds));
         }
         parse_hotkey(&self.hotkey)?;
+        for (label, value) in [
+            ("push_to_talk_hotkey", &self.push_to_talk_hotkey),
+            ("toggle_hotkey", &self.toggle_hotkey),
+            ("cancel_hotkey", &self.cancel_hotkey),
+            ("change_mode_hotkey", &self.change_mode_hotkey),
+        ] {
+            if !value.trim().is_empty() {
+                parse_shortcut(value).map_err(|e| format!("Invalid {label}: {e}"))?;
+            }
+        }
         Ok(())
     }
 }
@@ -139,10 +207,18 @@ pub fn load_config(path: &Path) -> Result<DictateConfig, String> {
     let val: serde_json::Value = serde_json::from_str(&text)
         .map_err(|e| format!("Invalid config JSON in {}: {e}", path.display()))?;
     if !val.is_object() {
-        return Err(format!("Config root must be a JSON object in {}", path.display()));
+        return Err(format!(
+            "Config root must be a JSON object in {}",
+            path.display()
+        ));
     }
-    let cfg: DictateConfig = serde_json::from_value(val)
+    let has_hotkey = val.get("hotkey").is_some();
+    let has_toggle = val.get("toggle_hotkey").is_some();
+    let mut cfg: DictateConfig = serde_json::from_value(val)
         .map_err(|e| format!("Invalid config fields in {}: {e}", path.display()))?;
+    if has_hotkey && !has_toggle && !cfg.hotkey.trim().is_empty() {
+        cfg.toggle_hotkey = cfg.hotkey.clone();
+    }
     cfg.validate()?;
     Ok(cfg)
 }
@@ -179,8 +255,16 @@ mod tests {
         assert!(!validate_positive_seconds(0.0));
         assert!(!validate_positive_seconds(f64::NAN));
 
-        let mut cfg = DictateConfig::default();
-        cfg.hotkey = ".".to_string();
+        let mut cfg = DictateConfig {
+            hotkey: ".".to_string(),
+            push_to_talk_hotkey: ".".to_string(),
+            window_style: "mini".to_string(),
+            active_mode: "code".to_string(),
+            input_device_name: "Studio Mic".to_string(),
+            live_preview: false,
+            start_minimized: true,
+            ..Default::default()
+        };
         cfg.vocabulary
             .insert("local dictate".to_string(), "LocalDictate".to_string());
         assert!(cfg.validate().is_ok());
@@ -194,11 +278,41 @@ mod tests {
     }
 
     #[test]
+    fn legacy_json_and_shortcut_validation() {
+        let legacy_json = r#"{"hotkey": "."}"#;
+        let parsed: DictateConfig = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(parsed.hotkey, ".");
+        assert_eq!(parsed.push_to_talk_hotkey, "ctrl+space");
+        assert_eq!(parsed.toggle_hotkey, "ctrl+shift+space");
+        assert_eq!(parsed.cancel_hotkey, "esc");
+        assert_eq!(parsed.change_mode_hotkey, "ctrl+alt+k");
+        assert_eq!(parsed.window_style, "classic");
+        assert_eq!(parsed.active_mode, "voice_to_text");
+        assert_eq!(parsed.input_device_name, "");
+        assert!(parsed.live_preview);
+        assert!(!parsed.start_minimized);
+        assert!(parsed.validate().is_ok());
+
+        let mut bad = DictateConfig {
+            push_to_talk_hotkey: "ctrl+shift".to_string(),
+            ..Default::default()
+        };
+        assert!(bad.validate().is_err());
+
+        bad.push_to_talk_hotkey = String::new();
+        assert!(bad.validate().is_ok());
+    }
+
+    #[test]
     fn loads_workspace_config_if_present() {
-        let p = Path::new(r"D:\Projects\LocalDictate\localdictate.config.json");
+        let p = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .join("localdictate.config.json");
         if p.exists() {
-            let cfg = load_config(p).unwrap();
+            let cfg = load_config(&p).unwrap();
             assert_eq!(cfg.hotkey, ".");
+            assert_eq!(cfg.toggle_hotkey, ".");
         }
     }
 }

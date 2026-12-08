@@ -53,6 +53,7 @@ class LocalDictateApp:
                 sample_width=self.config.sample_width,
                 device_index=self.config.device_index,
                 max_seconds=self.config.max_seconds,
+                device_name=self.config.input_device_name,
             )
         )
         self.cleaner = (
@@ -62,6 +63,7 @@ class LocalDictateApp:
                 fillers=self.config.fillers,
                 vocabulary=self.config.vocabulary,
                 ensure_punctuation=self.config.ensure_punctuation,
+                mode=self.config.active_mode,
             )
         )
         self._hotkey_listener = hotkey_listener

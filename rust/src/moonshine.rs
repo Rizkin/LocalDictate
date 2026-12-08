@@ -322,6 +322,13 @@ impl MoonshineTranscriber {
         }
     }
 
+    pub fn is_loaded(&self) -> bool {
+        self.inner
+            .lock()
+            .map(|g| g.handle.is_some())
+            .unwrap_or(false)
+    }
+
     pub fn is_model_ready(&self) -> bool {
         if !self.model_path.is_dir() {
             return false;
@@ -452,13 +459,13 @@ impl MoonshineTranscriber {
         Ok(())
     }
 
-    pub fn push_pcm_chunk(&self, pcm_bytes: &[u8], sample_rate: u32) -> Result<(), String> {
+    pub fn push_pcm_chunk(&self, pcm_bytes: &[u8], sample_rate: u32) -> Result<Option<String>, String> {
         if sample_rate != 16_000 {
             return Err(format!("Moonshine requires 16000 Hz audio, got {sample_rate}"));
         }
         let audio = pcm16_to_float32(pcm_bytes)?;
         if audio.is_empty() {
-            return Ok(());
+            return Ok(None);
         }
         let mut guard = self.inner.lock().map_err(|_| "Transcriber lock poisoned".to_string())?;
         let handle = guard.handle.ok_or("Transcriber not loaded")?;
@@ -482,6 +489,7 @@ impl MoonshineTranscriber {
         }
         guard.stream_time += audio.len() as f64 / sample_rate as f64;
         let needed = guard.update_interval.max(guard.last_pass);
+        let mut partial: Option<String> = None;
         if guard.stream_time - guard.last_update_time >= needed {
             let mut out_ptr: *mut TranscriptC = std::ptr::null_mut();
             let t0 = Instant::now();
@@ -495,8 +503,9 @@ impl MoonshineTranscriber {
                 return Err(msg);
             }
             guard.last_update_time = guard.stream_time;
+            partial = Some(unsafe { extract_transcript_text(out_ptr) });
         }
-        Ok(())
+        Ok(partial)
     }
 
     pub fn finish_stream(&self) -> Result<String, String> {
@@ -605,9 +614,16 @@ mod tests {
         assert!(batch.to_lowercase().contains("speech"));
 
         tr.start_stream(0.25).unwrap();
+        let mut partials = Vec::new();
         for chunk in pcm.chunks(1600) {
-            tr.push_pcm_chunk(chunk, 16000).unwrap();
+            if let Some(p) = tr.push_pcm_chunk(chunk, 16000).unwrap() {
+                partials.push(p);
+            }
         }
+        assert!(
+            !partials.is_empty(),
+            "Expected at least one partial transcript emission during streaming"
+        );
         let streamed = tr.finish_stream().unwrap();
         assert!(streamed.to_lowercase().contains("hello"));
         assert!(streamed.to_lowercase().contains("offline"));

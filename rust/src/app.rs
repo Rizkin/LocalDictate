@@ -11,13 +11,16 @@ use windows_sys::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_ME
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
 use crate::audio::{
-    buffer_duration, frame_count, list_input_devices, read_pcm_wav, WindowsMicRecorder,
+    buffer_duration, frame_count, list_input_devices, read_pcm_wav, MicLevelMonitor,
+    WindowsMicRecorder,
 };
 use crate::config::{load_config, save_config, DictateConfig};
+use crate::history::HistoryStore;
+use crate::hotkey_hook::{KeyboardHookManager, ShortcutConfig};
 use crate::moonshine::MoonshineTranscriber;
 use crate::platform::{paste_text, Callback, GlobalHotkeyListener, SystemTrayIcon};
 use crate::state::{can_transition, AppState};
-use crate::text::TranscriptCleaner;
+use crate::text::{DictationMode, TranscriptCleaner};
 
 #[derive(Debug, Clone)]
 pub struct AudioStats {
@@ -34,9 +37,21 @@ struct StreamPipeline {
 
 pub struct LocalDictateApp {
     pub config: DictateConfig,
+    live_config: Mutex<DictateConfig>,
+    config_path: Mutex<Option<PathBuf>>,
     pub transcriber: Arc<MoonshineTranscriber>,
     pub recorder: Arc<WindowsMicRecorder>,
+    active_recorder: Mutex<Arc<WindowsMicRecorder>>,
     pub cleaner: TranscriptCleaner,
+    pub history: Arc<HistoryStore>,
+    pub mic_monitor: Arc<MicLevelMonitor>,
+    kb_hook: Mutex<Option<Arc<KeyboardHookManager>>>,
+    partial_text: Arc<Mutex<String>>,
+    is_ptt_recording: AtomicBool,
+    mic_testing: AtomicBool,
+    dictation_testing: AtomicBool,
+    capturing_shortcut_field: Mutex<Option<String>>,
+    last_self_test: Mutex<Option<serde_json::Value>>,
     state: Mutex<AppState>,
     last_error: Mutex<Option<String>>,
     last_audio_stats: Mutex<Option<AudioStats>>,
@@ -55,13 +70,14 @@ impl LocalDictateApp {
             Some(config.model_path.as_str())
         };
         let transcriber = Arc::new(MoonshineTranscriber::new(model_override, config.model_arch));
-        let recorder = Arc::new(WindowsMicRecorder::new(
+        let recorder = Arc::new(WindowsMicRecorder::with_device_name(
             config.sample_rate,
             config.channels,
             config.sample_width,
             config.device_index,
             config.max_seconds,
             50,
+            config.input_device_name.clone(),
         )?);
         let cleaner = TranscriptCleaner {
             fillers: config.fillers.clone(),
@@ -69,10 +85,22 @@ impl LocalDictateApp {
             ensure_punctuation: config.ensure_punctuation,
         };
         Ok(Self {
+            live_config: Mutex::new(config.clone()),
+            config_path: Mutex::new(None),
             config,
             transcriber,
+            active_recorder: Mutex::new(Arc::clone(&recorder)),
             recorder,
             cleaner,
+            history: Arc::new(HistoryStore::new()),
+            mic_monitor: Arc::new(MicLevelMonitor::new()),
+            kb_hook: Mutex::new(None),
+            partial_text: Arc::new(Mutex::new(String::new())),
+            is_ptt_recording: AtomicBool::new(false),
+            mic_testing: AtomicBool::new(false),
+            dictation_testing: AtomicBool::new(false),
+            capturing_shortcut_field: Mutex::new(None),
+            last_self_test: Mutex::new(None),
             state: Mutex::new(AppState::Idle),
             last_error: Mutex::new(None),
             last_audio_stats: Mutex::new(None),
@@ -81,6 +109,172 @@ impl LocalDictateApp {
             hotkey: Mutex::new(None),
             stream_pipe: Mutex::new(None),
         })
+    }
+
+    pub fn live_config(&self) -> DictateConfig {
+        self.live_config.lock().unwrap().clone()
+    }
+
+    pub fn set_config_path(&self, path: Option<PathBuf>) {
+        *self.config_path.lock().unwrap() = path;
+    }
+
+    pub fn config_path(&self) -> Option<PathBuf> {
+        self.config_path.lock().unwrap().clone()
+    }
+
+    pub fn current_recorder(&self) -> Arc<WindowsMicRecorder> {
+        Arc::clone(&self.active_recorder.lock().unwrap())
+    }
+
+    pub fn set_kb_hook(&self, hook: Option<Arc<KeyboardHookManager>>) {
+        *self.kb_hook.lock().unwrap() = hook;
+    }
+
+    pub fn kb_hook(&self) -> Option<Arc<KeyboardHookManager>> {
+        self.kb_hook.lock().unwrap().clone()
+    }
+
+    pub fn set_tray(&self, tray: Option<Arc<SystemTrayIcon>>) {
+        *self.tray.lock().unwrap() = tray;
+    }
+
+    pub fn partial_text(&self) -> String {
+        self.partial_text.lock().unwrap().clone()
+    }
+
+    pub fn last_error(&self) -> Option<String> {
+        self.last_error.lock().unwrap().clone()
+    }
+
+    pub fn set_last_error(&self, err: Option<String>) {
+        *self.last_error.lock().unwrap() = err;
+    }
+
+    pub fn clear_last_error(&self) {
+        *self.last_error.lock().unwrap() = None;
+    }
+
+    pub fn is_ptt_recording(&self) -> bool {
+        self.is_ptt_recording.load(Ordering::SeqCst)
+    }
+
+    pub fn is_mic_testing(&self) -> bool {
+        self.mic_testing.load(Ordering::SeqCst)
+    }
+
+    pub fn set_mic_testing(&self, active: bool) {
+        self.mic_testing.store(active, Ordering::SeqCst);
+    }
+
+    pub fn is_dictation_testing(&self) -> bool {
+        self.dictation_testing.load(Ordering::SeqCst)
+    }
+
+    pub fn set_dictation_testing(&self, active: bool) {
+        self.dictation_testing.store(active, Ordering::SeqCst);
+    }
+
+    pub fn capturing_shortcut_field(&self) -> Option<String> {
+        self.capturing_shortcut_field.lock().unwrap().clone()
+    }
+
+    pub fn set_capturing_shortcut_field(&self, field: Option<String>) {
+        *self.capturing_shortcut_field.lock().unwrap() = field;
+    }
+
+    pub fn current_levels(&self) -> Vec<f32> {
+        self.current_recorder().latest_levels()
+    }
+
+    pub fn last_self_test(&self) -> Option<serde_json::Value> {
+        self.last_self_test.lock().unwrap().clone()
+    }
+
+    pub fn model_status_str(&self) -> &'static str {
+        if self.transcriber.is_loaded() {
+            "loaded"
+        } else if self.transcriber.is_model_ready() {
+            "ready"
+        } else {
+            "not_found"
+        }
+    }
+
+    pub fn update_live_config(&self, mut new_cfg: DictateConfig) -> Result<(), String> {
+        if new_cfg.toggle_hotkey.trim().is_empty() && !new_cfg.hotkey.trim().is_empty() {
+            new_cfg.toggle_hotkey = new_cfg.hotkey.clone();
+        } else if !new_cfg.toggle_hotkey.trim().is_empty() {
+            new_cfg.hotkey = new_cfg.toggle_hotkey.clone();
+        }
+        if new_cfg.hotkey.trim().is_empty() {
+            new_cfg.hotkey = crate::config::DEFAULT_HOTKEY.to_string();
+        }
+        new_cfg.validate()?;
+
+        let prev = self.live_config();
+        let audio_changed = prev.input_device_name != new_cfg.input_device_name
+            || prev.device_index != new_cfg.device_index
+            || (prev.max_seconds - new_cfg.max_seconds).abs() > f64::EPSILON
+            || prev.sample_rate != new_cfg.sample_rate
+            || prev.channels != new_cfg.channels
+            || prev.sample_width != new_cfg.sample_width;
+
+        if audio_changed && self.state() == AppState::Idle {
+            let rebuilt = Arc::new(WindowsMicRecorder::with_device_name(
+                new_cfg.sample_rate,
+                new_cfg.channels,
+                new_cfg.sample_width,
+                new_cfg.device_index,
+                new_cfg.max_seconds,
+                50,
+                new_cfg.input_device_name.clone(),
+            )?);
+            *self.active_recorder.lock().unwrap() = rebuilt;
+        }
+
+        if let Some(hook) = self.kb_hook() {
+            let sc = ShortcutConfig::from_strings(
+                &new_cfg.push_to_talk_hotkey,
+                &new_cfg.toggle_hotkey,
+                &new_cfg.cancel_hotkey,
+                &new_cfg.change_mode_hotkey,
+            )?;
+            hook.update_shortcuts(sc);
+        }
+
+        if let Some(path) = self.config_path() {
+            save_config(&new_cfg, &path)?;
+        }
+        *self.live_config.lock().unwrap() = new_cfg;
+        Ok(())
+    }
+
+    pub fn run_self_test(&self) -> serde_json::Value {
+        let t0 = Instant::now();
+        let res = (|| -> Result<String, String> {
+            self.transcriber.load()?;
+            let silence = vec![0u8; 3200];
+            self.transcriber.start_stream(0.25)?;
+            let _ = self.transcriber.push_pcm_chunk(&silence, 16_000)?;
+            let out = self.transcriber.finish_stream()?;
+            Ok(out)
+        })();
+        let latency_ms = (t0.elapsed().as_secs_f64() * 1000.0 * 100.0).round() / 100.0;
+        let payload = match res {
+            Ok(_) => serde_json::json!({
+                "ok": true,
+                "latency_ms": latency_ms,
+                "message": "Moonshine Small Streaming ONNX CPU session & stream cycle verified offline."
+            }),
+            Err(e) => serde_json::json!({
+                "ok": false,
+                "latency_ms": latency_ms,
+                "message": e
+            }),
+        };
+        *self.last_self_test.lock().unwrap() = Some(payload.clone());
+        payload
     }
 
     pub fn state(&self) -> AppState {
@@ -139,6 +333,14 @@ impl LocalDictateApp {
     }
 
     fn recover_to_idle(&self, err_msg: &str) {
+        self.is_ptt_recording.store(false, Ordering::SeqCst);
+        self.dictation_testing.store(false, Ordering::SeqCst);
+        if let Some(hook) = self.kb_hook() {
+            hook.set_recording_active(false);
+        }
+        if let Ok(mut pt) = self.partial_text.lock() {
+            pt.clear();
+        }
         if let Ok(mut e) = self.last_error.lock() {
             *e = Some(err_msg.to_string());
         }
@@ -151,37 +353,40 @@ impl LocalDictateApp {
         self.update_tray_tooltip(AppState::Idle);
     }
 
-    fn record_stats(&self, pcm_bytes: &[u8]) -> Result<(), String> {
-        let frames = frame_count(
-            pcm_bytes.len(),
-            self.config.channels,
-            self.config.sample_width,
-        )?;
-        let dur = buffer_duration(
-            pcm_bytes.len(),
-            self.config.sample_rate,
-            self.config.channels,
-            self.config.sample_width,
-        )?;
-        *self.last_audio_stats.lock().unwrap() = Some(AudioStats {
+    fn record_stats(&self, pcm_bytes: &[u8]) -> Result<AudioStats, String> {
+        let cfg = self.live_config();
+        let frames = frame_count(pcm_bytes.len(), cfg.channels, cfg.sample_width)?;
+        let dur = buffer_duration(pcm_bytes.len(), cfg.sample_rate, cfg.channels, cfg.sample_width)?;
+        let stats = AudioStats {
             bytes: pcm_bytes.len(),
             frames,
             duration_seconds: (dur * 10_000.0).round() / 10_000.0,
-        });
-        Ok(())
+        };
+        *self.last_audio_stats.lock().unwrap() = Some(stats.clone());
+        Ok(stats)
     }
 
     pub fn process_audio(&self, pcm_bytes: &[u8], paste: bool) -> Result<String, String> {
         self.begin_transcribing()?;
+        let cfg = self.live_config();
         let res: Result<String, String> = (|| {
-            self.record_stats(pcm_bytes)?;
-            let raw = self
-                .transcriber
-                .transcribe_pcm16(pcm_bytes, self.config.sample_rate)?;
-            let cleaned = self.cleaner.clean(&raw);
+            let stats = self.record_stats(pcm_bytes)?;
+            let raw = self.transcriber.transcribe_pcm16(pcm_bytes, cfg.sample_rate)?;
+            let cleaner = TranscriptCleaner {
+                fillers: cfg.fillers.clone(),
+                vocabulary: cfg.vocabulary.clone(),
+                ensure_punctuation: cfg.ensure_punctuation,
+            };
+            let mode = DictationMode::from_str_id(&cfg.active_mode);
+            let cleaned = cleaner.clean_for_mode(&raw, mode);
+            if !cleaned.is_empty() {
+                let _ = self
+                    .history
+                    .record(mode.as_str_id(), stats.duration_seconds, &cleaned);
+            }
             if paste && !cleaned.is_empty() {
                 self.transition(AppState::Pasting)?;
-                paste_text(&cleaned, self.config.preserve_clipboard, 15, true)?;
+                paste_text(&cleaned, cfg.preserve_clipboard, 15, true)?;
             }
             self.transition(AppState::Idle)?;
             Ok(cleaned)
@@ -193,17 +398,13 @@ impl LocalDictateApp {
     }
 
     pub fn transcribe_wav(&self, path: &Path, paste: bool) -> Result<String, String> {
-        let pcm = read_pcm_wav(
-            path,
-            self.config.sample_rate,
-            self.config.channels,
-            self.config.sample_width,
-        )?;
+        let cfg = self.live_config();
+        let pcm = read_pcm_wav(path, cfg.sample_rate, cfg.channels, cfg.sample_width)?;
         self.process_audio(&pcm, paste)
     }
 
     fn cleanup_stream_worker(&self) {
-        self.recorder.set_chunk_callback(None);
+        self.current_recorder().set_chunk_callback(None);
         let pipe = self.stream_pipe.lock().unwrap().take();
         if let Some(p) = pipe {
             drop(p.tx);
@@ -212,68 +413,100 @@ impl LocalDictateApp {
         self.transcriber.abort_stream();
     }
 
-    pub fn toggle_recording(&self) -> Result<String, String> {
-        let action;
+    pub fn start_recording(&self, is_ptt: bool) -> Result<(), String> {
         {
             let mut guard = self.state.lock().unwrap();
-            if *guard == AppState::Idle && can_transition(AppState::Idle, AppState::Recording) {
-                *guard = AppState::Recording;
-                action = "start";
-            } else if *guard == AppState::Recording
-                && can_transition(AppState::Recording, AppState::Transcribing)
-            {
-                *guard = AppState::Transcribing;
-                action = "stop";
-            } else {
-                return Ok(String::new());
+            if *guard != AppState::Idle || !can_transition(AppState::Idle, AppState::Recording) {
+                return Ok(());
             }
+            *guard = AppState::Recording;
+        }
+        self.is_ptt_recording.store(is_ptt, Ordering::SeqCst);
+        self.clear_last_error();
+        if let Ok(mut pt) = self.partial_text.lock() {
+            pt.clear();
+        }
+        if let Some(hook) = self.kb_hook() {
+            hook.set_recording_active(true);
+        }
+        self.update_tray_tooltip(AppState::Recording);
+
+        if let Err(err) = self.transcriber.start_stream(0.35) {
+            self.cleanup_stream_worker();
+            self.recover_to_idle(&err);
+            return Err(err);
         }
 
-        if action == "start" {
-            self.update_tray_tooltip(AppState::Recording);
-            if let Err(err) = self.transcriber.start_stream(0.35) {
-                self.cleanup_stream_worker();
-                self.recover_to_idle(&err);
-                return Err(err);
-            }
+        let cfg = self.live_config();
+        let (tx, rx) = mpsc::channel::<Vec<u8>>();
+        let tr = Arc::clone(&self.transcriber);
+        let sr = cfg.sample_rate;
+        let err_arc = Arc::new(Mutex::new(None));
+        let err_worker = Arc::clone(&err_arc);
+        let partial_worker = Arc::clone(&self.partial_text);
 
-            let (tx, rx) = mpsc::channel::<Vec<u8>>();
-            let tr = Arc::clone(&self.transcriber);
-            let sr = self.config.sample_rate;
-            let err_arc = Arc::new(Mutex::new(None));
-            let err_worker = Arc::clone(&err_arc);
-
-            let worker = thread::Builder::new()
-                .name("localdictate-stream".to_string())
-                .spawn(move || {
-                    while let Ok(chunk) = rx.recv() {
-                        if let Err(e) = tr.push_pcm_chunk(&chunk, sr) {
+        let worker = thread::Builder::new()
+            .name("localdictate-stream".to_string())
+            .spawn(move || {
+                while let Ok(chunk) = rx.recv() {
+                    match tr.push_pcm_chunk(&chunk, sr) {
+                        Ok(Some(partial)) => {
+                            let trimmed = partial.trim();
+                            if !trimmed.is_empty() {
+                                if let Ok(mut pt) = partial_worker.lock() {
+                                    *pt = trimmed.to_string();
+                                }
+                            }
+                        }
+                        Ok(None) => {}
+                        Err(e) => {
                             *err_worker.lock().unwrap() = Some(e);
                             break;
                         }
                     }
-                })
-                .map_err(|e| format!("Failed spawning stream thread: {e}"))?;
+                }
+            })
+            .map_err(|e| format!("Failed spawning stream thread: {e}"))?;
 
-            *self.stream_pipe.lock().unwrap() = Some(StreamPipeline {
-                tx: tx.clone(),
-                worker,
-                error: err_arc,
-            });
-            self.recorder.set_chunk_callback(Some(Arc::new(move |chunk| {
-                let _ = tx.send(chunk.to_vec());
-            })));
-            if let Err(err) = self.recorder.start() {
-                self.cleanup_stream_worker();
-                self.recover_to_idle(&err);
-                return Err(err);
-            }
-            return Ok(String::new());
+        *self.stream_pipe.lock().unwrap() = Some(StreamPipeline {
+            tx: tx.clone(),
+            worker,
+            error: err_arc,
+        });
+        let recorder = self.current_recorder();
+        recorder.set_chunk_callback(Some(Arc::new(move |chunk| {
+            let _ = tx.send(chunk.to_vec());
+        })));
+        if let Err(err) = recorder.start() {
+            self.cleanup_stream_worker();
+            self.recover_to_idle(&err);
+            return Err(err);
         }
+        Ok(())
+    }
 
+    pub fn stop_recording(&self) -> Result<String, String> {
+        let auto_paste = self.live_config().auto_paste;
+        self.stop_recording_with_paste(auto_paste)
+    }
+
+    pub fn stop_recording_with_paste(&self, allow_paste: bool) -> Result<String, String> {
+        {
+            let mut guard = self.state.lock().unwrap();
+            if *guard != AppState::Recording || !can_transition(AppState::Recording, AppState::Transcribing) {
+                return Ok(String::new());
+            }
+            *guard = AppState::Transcribing;
+        }
+        self.is_ptt_recording.store(false, Ordering::SeqCst);
+        if let Some(hook) = self.kb_hook() {
+            hook.set_recording_active(false);
+        }
         self.update_tray_tooltip(AppState::Transcribing);
-        self.recorder.set_chunk_callback(None);
-        let pcm = match self.recorder.stop() {
+
+        let recorder = self.current_recorder();
+        recorder.set_chunk_callback(None);
+        let pcm = match recorder.stop() {
             Ok(p) => p,
             Err(err) => {
                 self.cleanup_stream_worker();
@@ -282,21 +515,37 @@ impl LocalDictateApp {
             }
         };
 
+        let cfg = self.live_config();
         let pipe = self.stream_pipe.lock().unwrap().take();
         if let Some(p) = pipe {
             let res: Result<String, String> = (|| {
-                self.record_stats(&pcm)?;
+                let stats = self.record_stats(&pcm)?;
                 drop(p.tx);
                 let _ = p.worker.join();
                 if let Some(ref e) = *p.error.lock().unwrap() {
                     return Err(e.clone());
                 }
                 let raw = self.transcriber.finish_stream()?;
-                let cleaned = self.cleaner.clean(&raw);
-                if self.config.auto_paste && !cleaned.is_empty() {
-                    self.transition(AppState::Pasting)?;
-                    paste_text(&cleaned, self.config.preserve_clipboard, 15, true)?;
+                let cleaner = TranscriptCleaner {
+                    fillers: cfg.fillers.clone(),
+                    vocabulary: cfg.vocabulary.clone(),
+                    ensure_punctuation: cfg.ensure_punctuation,
+                };
+                let mode = DictationMode::from_str_id(&cfg.active_mode);
+                let cleaned = cleaner.clean_for_mode(&raw, mode);
+                if !cleaned.is_empty() {
+                    let _ = self
+                        .history
+                        .record(mode.as_str_id(), stats.duration_seconds, &cleaned);
                 }
+                if allow_paste && !cleaned.is_empty() {
+                    self.transition(AppState::Pasting)?;
+                    paste_text(&cleaned, cfg.preserve_clipboard, 15, true)?;
+                }
+                if let Ok(mut pt) = self.partial_text.lock() {
+                    pt.clear();
+                }
+                self.dictation_testing.store(false, Ordering::SeqCst);
                 self.transition(AppState::Idle)?;
                 Ok(cleaned)
             })();
@@ -308,6 +557,45 @@ impl LocalDictateApp {
         } else {
             self.recover_to_idle("Missing stream pipeline");
             Err("Missing stream pipeline".to_string())
+        }
+    }
+
+    pub fn cancel_recording(&self) {
+        self.is_ptt_recording.store(false, Ordering::SeqCst);
+        self.dictation_testing.store(false, Ordering::SeqCst);
+        if let Some(hook) = self.kb_hook() {
+            hook.set_recording_active(false);
+        }
+        let should_stop = {
+            let mut guard = self.state.lock().unwrap();
+            if *guard == AppState::Recording && can_transition(AppState::Recording, AppState::Idle) {
+                *guard = AppState::Idle;
+                true
+            } else {
+                false
+            }
+        };
+        if should_stop {
+            let recorder = self.current_recorder();
+            recorder.set_chunk_callback(None);
+            let _ = recorder.stop();
+            self.cleanup_stream_worker();
+            if let Ok(mut pt) = self.partial_text.lock() {
+                pt.clear();
+            }
+            self.update_tray_tooltip(AppState::Idle);
+        }
+    }
+
+    pub fn toggle_recording(&self) -> Result<String, String> {
+        let st = self.state();
+        if st == AppState::Idle {
+            self.start_recording(false)?;
+            Ok(String::new())
+        } else if st == AppState::Recording {
+            self.stop_recording()
+        } else {
+            Ok(String::new())
         }
     }
 
@@ -368,6 +656,11 @@ impl LocalDictateApp {
 
     pub fn stop(&self) {
         self.stop_flag.store(true, Ordering::SeqCst);
+        self.mic_testing.store(false, Ordering::SeqCst);
+        self.mic_monitor.stop();
+        if let Some(kb) = self.kb_hook.lock().unwrap().take() {
+            kb.stop();
+        }
         if let Some(hk) = self.hotkey.lock().unwrap().take() {
             hk.stop();
         }
@@ -383,7 +676,7 @@ impl LocalDictateApp {
             }
         }
         if stopping_rec {
-            let _ = self.recorder.stop();
+            let _ = self.current_recorder().stop();
             self.cleanup_stream_worker();
             self.recover_to_idle("Recording stopped during shutdown");
         }
@@ -441,6 +734,8 @@ pub fn run_cli(args: &[String], default_run: bool) -> i32 {
     let mut write_cfg_path: Option<PathBuf> = None;
     let mut wav_path: Option<PathBuf> = None;
     let mut bench_path: Option<PathBuf> = None;
+    let mut test_mic_ms: Option<u64> = None;
+    let mut smoke_exit_ms: Option<u64> = None;
     let mut do_check = false;
     let mut do_list = false;
     let mut do_paste = false;
@@ -465,6 +760,26 @@ pub fn run_cli(args: &[String], default_run: bool) -> i32 {
                 bench_path = Some(PathBuf::from(&args[i + 1]));
                 i += 2;
             }
+            "--test-mic-ms" if i + 1 < args.len() => {
+                match args[i + 1].parse::<u64>() {
+                    Ok(v) if v > 0 => test_mic_ms = Some(v),
+                    _ => {
+                        eprintln!("Invalid --test-mic-ms value: {}", args[i + 1]);
+                        return 2;
+                    }
+                }
+                i += 2;
+            }
+            "--smoke-exit-ms" if i + 1 < args.len() => {
+                match args[i + 1].parse::<u64>() {
+                    Ok(v) if v > 0 => smoke_exit_ms = Some(v),
+                    _ => {
+                        eprintln!("Invalid --smoke-exit-ms value: {}", args[i + 1]);
+                        return 2;
+                    }
+                }
+                i += 2;
+            }
             "--check" => {
                 do_check = true;
                 i += 1;
@@ -482,7 +797,7 @@ pub fn run_cli(args: &[String], default_run: bool) -> i32 {
                 i += 1;
             }
             "--help" | "-h" => {
-                println!("Usage: localdictate [--config PATH] [--check] [--list-devices] [--write-default-config PATH] [--transcribe-wav PATH] [--benchmark-wav PATH] [--paste] [--run]");
+                println!("Usage: localdictate [--config PATH] [--check] [--list-devices] [--test-mic-ms MS] [--write-default-config PATH] [--transcribe-wav PATH] [--benchmark-wav PATH] [--paste] [--run] [--smoke-exit-ms MS]");
                 return 0;
             }
             other => {
@@ -503,7 +818,7 @@ pub fn run_cli(args: &[String], default_run: bool) -> i32 {
 
     let resolved_cfg = cfg_path.or_else(find_default_config);
     let config = match resolved_cfg {
-        Some(p) => match load_config(&p) {
+        Some(ref p) => match load_config(p) {
             Ok(c) => c,
             Err(e) => {
                 eprintln!("{e}");
@@ -527,6 +842,59 @@ pub fn run_cli(args: &[String], default_run: bool) -> i32 {
             return 1;
         }
     };
+    app.set_config_path(resolved_cfg.clone());
+
+    if let Some(ms) = test_mic_ms {
+        let recorder = app.current_recorder();
+        if let Err(e) = recorder.start() {
+            let err_payload = serde_json::json!({
+                "ok": false,
+                "error": e,
+                "bytes": 0,
+                "frames": 0,
+                "duration_seconds": 0.0,
+                "max_level": 0.0,
+                "levels_count": 0
+            });
+            println!("{}", serde_json::to_string_pretty(&err_payload).unwrap());
+            return 1;
+        }
+        thread::sleep(Duration::from_millis(ms));
+        match recorder.stop() {
+            Ok(pcm) => {
+                let levels = recorder.latest_levels();
+                let max_level = levels.iter().copied().fold(0.0_f32, f32::max);
+                let cfg = app.live_config();
+                let frames = frame_count(pcm.len(), cfg.channels, cfg.sample_width).unwrap_or(0);
+                let dur = buffer_duration(pcm.len(), cfg.sample_rate, cfg.channels, cfg.sample_width)
+                    .unwrap_or(0.0);
+                let ok = !pcm.is_empty();
+                let report = serde_json::json!({
+                    "ok": ok,
+                    "bytes": pcm.len(),
+                    "frames": frames,
+                    "duration_seconds": (dur * 10_000.0).round() / 10_000.0,
+                    "max_level": (max_level * 10_000.0).round() / 10_000.0,
+                    "levels_count": levels.len()
+                });
+                println!("{}", serde_json::to_string_pretty(&report).unwrap());
+                return if ok { 0 } else { 1 };
+            }
+            Err(e) => {
+                let err_payload = serde_json::json!({
+                    "ok": false,
+                    "error": e,
+                    "bytes": 0,
+                    "frames": 0,
+                    "duration_seconds": 0.0,
+                    "max_level": 0.0,
+                    "levels_count": 0
+                });
+                println!("{}", serde_json::to_string_pretty(&err_payload).unwrap());
+                return 1;
+            }
+        }
+    }
 
     if do_check {
         let json = app.health_json();
@@ -603,13 +971,57 @@ pub fn run_cli(args: &[String], default_run: bool) -> i32 {
     }
 
     if do_run || default_run {
-        if let Err(e) = app.run_forever() {
+        if let Err(e) = crate::gui::run_gui_app(app, resolved_cfg, smoke_exit_ms) {
             eprintln!("{e}");
             return 1;
         }
         return 0;
     }
 
-    println!("Usage: localdictate [--config PATH] [--check] [--list-devices] [--write-default-config PATH] [--transcribe-wav PATH] [--benchmark-wav PATH] [--paste] [--run]");
+    println!("Usage: localdictate [--config PATH] [--check] [--list-devices] [--test-mic-ms MS] [--write-default-config PATH] [--transcribe-wav PATH] [--benchmark-wav PATH] [--paste] [--run] [--smoke-exit-ms MS]");
     0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn app_live_config_update_and_cancel_recording() {
+        let cfg = DictateConfig {
+            auto_paste: false,
+            ..Default::default()
+        };
+        let app = LocalDictateApp::new(cfg).unwrap();
+
+        let tmp = std::env::temp_dir().join(format!(
+            "localdictate_app_live_cfg_{}.json",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&tmp);
+        app.set_config_path(Some(tmp.clone()));
+
+        let mut next = app.live_config();
+        next.push_to_talk_hotkey = "alt+space".to_string();
+        next.toggle_hotkey = ".".to_string();
+        next.window_style = "mini".to_string();
+        next.active_mode = "code".to_string();
+        next.live_preview = false;
+        app.update_live_config(next).unwrap();
+
+        let reloaded = load_config(&tmp).unwrap();
+        assert_eq!(reloaded.push_to_talk_hotkey, "alt+space");
+        assert_eq!(reloaded.hotkey, ".");
+        assert_eq!(reloaded.window_style, "mini");
+        assert_eq!(reloaded.active_mode, "code");
+        assert!(!reloaded.live_preview);
+
+        // Cancel from Idle should cleanly keep state Idle and clear PTT flags.
+        app.cancel_recording();
+        assert_eq!(app.state(), AppState::Idle);
+        assert!(!app.is_ptt_recording());
+        assert!(matches!(app.model_status_str(), "loaded" | "ready" | "not_found"));
+
+        let _ = std::fs::remove_file(&tmp);
+    }
 }

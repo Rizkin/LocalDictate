@@ -1,3 +1,4 @@
+import json
 import pytest
 from pathlib import Path
 from localdictate.config import (
@@ -9,6 +10,7 @@ from localdictate.config import (
     validate_sample_rate,
     validate_sample_width,
 )
+from localdictate.text.cleaner import TranscriptCleaner
 
 
 def test_validate_sample_rate_valid():
@@ -129,3 +131,95 @@ def test_load_config_invalid_json_and_root(tmp_path: Path):
     list_json.write_text("[1, 2, 3]", encoding="utf-8")
     with pytest.raises(ValueError, match="JSON object"):
         load_config(list_json)
+
+
+def test_dictate_config_v2_defaults_and_empty_hotkeys():
+    cfg = DictateConfig()
+    assert cfg.push_to_talk_hotkey == "ctrl+space"
+    assert cfg.toggle_hotkey == "ctrl+shift+space"
+    assert cfg.cancel_hotkey == "esc"
+    assert cfg.change_mode_hotkey == "ctrl+alt+k"
+    assert cfg.window_style == "classic"
+    assert cfg.active_mode == "voice_to_text"
+    assert cfg.input_device_name == ""
+    assert cfg.live_preview is True
+    assert cfg.start_minimized is False
+
+    disabled = DictateConfig(
+        push_to_talk_hotkey="",
+        toggle_hotkey="",
+        cancel_hotkey="",
+        change_mode_hotkey="",
+    )
+    disabled.validate()
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"window_style": "floating"},
+        {"window_style": ""},
+        {"window_style": 123},
+        {"active_mode": "dictate"},
+        {"active_mode": ""},
+        {"active_mode": 123},
+        {"push_to_talk_hotkey": "not_a_hotkey"},
+        {"push_to_talk_hotkey": "   "},
+        {"push_to_talk_hotkey": 123},
+        {"toggle_hotkey": "not_a_hotkey"},
+        {"cancel_hotkey": "badkey"},
+        {"change_mode_hotkey": "ctrl+"},
+        {"input_device_name": 42},
+        {"live_preview": "yes"},
+        {"start_minimized": 1},
+        {"auto_paste": 1},
+        {"preserve_clipboard": 0},
+        {"ensure_punctuation": "true"},
+    ],
+)
+def test_dictate_config_v2_validate_rejects_invalid(kwargs):
+    cfg = DictateConfig(**kwargs)
+    with pytest.raises(ValueError):
+        cfg.validate()
+
+
+def test_v2_roundtrip_and_legacy_v1_load(tmp_path: Path):
+    v2_path = tmp_path / "v2.json"
+    custom = DictateConfig(
+        hotkey="ctrl+alt+f12",
+        push_to_talk_hotkey="ctrl+alt+space",
+        toggle_hotkey="ctrl+alt+f12",
+        cancel_hotkey="esc",
+        change_mode_hotkey="ctrl+alt+m",
+        window_style="mini",
+        active_mode="code",
+        input_device_name="Microphone Array (Realtek(R) Audio)",
+        live_preview=False,
+        start_minimized=True,
+    )
+    save_config(custom, v2_path)
+    assert load_config(v2_path) == custom
+
+    v1_path = tmp_path / "v1.json"
+    v1_path.write_text(
+        json.dumps({"hotkey": "ctrl+alt+f10", "auto_paste": False}),
+        encoding="utf-8",
+    )
+    loaded_v1 = load_config(v1_path)
+    assert loaded_v1.hotkey == "ctrl+alt+f10"
+    assert loaded_v1.toggle_hotkey == "ctrl+alt+f10"
+    assert loaded_v1.auto_paste is False
+    assert loaded_v1.window_style == "classic"
+    assert loaded_v1.active_mode == "voice_to_text"
+    assert loaded_v1.live_preview is True
+
+
+def test_transcript_cleaner_modes():
+    code_cleaner = TranscriptCleaner(ensure_punctuation=True, mode="code")
+    assert code_cleaner.clean("um print hello world") == "Print hello world"
+
+    voice_cleaner = TranscriptCleaner(ensure_punctuation=True, mode="voice_to_text")
+    assert voice_cleaner.clean("um hello world") == "Hello world."
+
+    msg_cleaner = TranscriptCleaner(ensure_punctuation=True, mode="message")
+    assert msg_cleaner.clean("uh see you soon") == "See you soon."
