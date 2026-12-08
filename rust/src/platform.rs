@@ -1,5 +1,4 @@
 use std::mem::size_of;
-use std::path::PathBuf;
 use std::sync::{
     atomic::{AtomicU32, AtomicUsize, Ordering},
     mpsc, Arc, Mutex,
@@ -28,10 +27,10 @@ use windows_sys::Win32::UI::Shell::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
-    DispatchMessageW, GetCursorPos, GetMessageW, GetWindowLongPtrW, LoadIconW, LoadImageW,
+    DispatchMessageW, GetCursorPos, GetMessageW, GetWindowLongPtrW, LoadIconW, CreateIconFromResourceEx, GetSystemMetrics, SM_CXICON, LR_DEFAULTCOLOR,
     PostQuitMessage, PostThreadMessageW, RegisterClassW, SetForegroundWindow, SetWindowLongPtrW,
     TrackPopupMenu, TranslateMessage, UnregisterClassW, GWLP_USERDATA, HICON, IDI_APPLICATION,
-    IMAGE_ICON, LR_DEFAULTSIZE, LR_LOADFROMFILE, MF_STRING, MSG, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
+    MF_STRING, MSG, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
     WM_COMMAND, WM_DESTROY, WM_HOTKEY, WM_LBUTTONUP, WM_QUIT, WM_RBUTTONUP, WM_USER, WNDCLASSW,
 };
 
@@ -44,51 +43,64 @@ fn to_wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-pub fn resolve_icon_path() -> Option<PathBuf> {
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            let beside = dir.join("localdictate.ico");
-            if beside.is_file() {
-                return Some(beside);
-            }
-            for ancestor in exe.ancestors() {
-                let staged = ancestor.join("dist-rust").join("localdictate.ico");
-                if staged.is_file() {
-                    return Some(staged);
-                }
-            }
-        }
+const APP_ICON_ICO: &[u8] = include_bytes!("../assets/localdictate.ico");
+
+/// Picks the image in an .ico file closest to `size` px. Returns (offset, length).
+fn pick_ico_image(ico: &[u8], size: u32) -> Option<(usize, usize)> {
+    let u16_at = |i: usize| ico.get(i..i + 2).map(|b| u16::from_le_bytes([b[0], b[1]]));
+    let u32_at = |i: usize| ico.get(i..i + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    if u16_at(0)? != 0 || u16_at(2)? != 1 {
+        return None;
     }
-    if let Ok(cwd) = std::env::current_dir() {
-        let local = cwd.join("localdictate.ico");
-        if local.is_file() {
-            return Some(local);
-        }
-        let staged = cwd.join("dist-rust").join("localdictate.ico");
-        if staged.is_file() {
-            return Some(staged);
-        }
-    }
-    None
+    let count = u16_at(4)? as usize;
+    (0..count)
+        .filter_map(|i| {
+            let e = 6 + i * 16;
+            let w = match *ico.get(e)? {
+                0 => 256,
+                w => w as u32,
+            };
+            let len = u32_at(e + 8)? as usize;
+            let off = u32_at(e + 12)? as usize;
+            (off + len <= ico.len()).then_some((w, off, len))
+        })
+        .min_by_key(|(w, _, _)| (w.abs_diff(size), u32::MAX - w))
+        .map(|(_, off, len)| (off, len))
 }
 
+/// Builds the app icon from the .ico embedded in the exe, at the system's large-icon size.
 pub fn load_app_hicon() -> HICON {
     unsafe {
-        if let Some(path) = resolve_icon_path() {
-            let wide = to_wide(&path.to_string_lossy());
-            let handle = LoadImageW(
-                std::ptr::null_mut(),
-                wide.as_ptr(),
-                IMAGE_ICON,
-                0,
-                0,
-                LR_LOADFROMFILE | LR_DEFAULTSIZE,
+        let size = GetSystemMetrics(SM_CXICON).max(16);
+        if let Some((off, len)) = pick_ico_image(APP_ICON_ICO, size as u32) {
+            let h = CreateIconFromResourceEx(
+                APP_ICON_ICO.as_ptr().add(off),
+                len as u32,
+                1,
+                0x0003_0000,
+                size,
+                size,
+                LR_DEFAULTCOLOR,
             );
-            if !handle.is_null() {
-                return handle as HICON;
+            if !h.is_null() {
+                return h;
             }
         }
         LoadIconW(std::ptr::null_mut(), IDI_APPLICATION)
+    }
+}
+
+#[cfg(test)]
+mod icon_tests {
+    use super::*;
+
+    #[test]
+    fn embedded_icon_has_every_common_size() {
+        for size in [16, 24, 32, 48, 256] {
+            let (off, len) = pick_ico_image(APP_ICON_ICO, size).expect("image");
+            assert!(len > 0 && off + len <= APP_ICON_ICO.len());
+        }
+        assert!(pick_ico_image(b"not an icon", 32).is_none());
     }
 }
 

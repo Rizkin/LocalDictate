@@ -34,6 +34,43 @@ use crate::text::DictationMode;
 const HUD_HTML: &str = include_str!("../assets/hud.html");
 const SETTINGS_HTML: &str = include_str!("../assets/settings.html");
 
+const FONT_CHAKRA_600: &[u8] = include_bytes!("../assets/fonts/chakra-petch-600.woff2");
+const FONT_INTER_VAR: &[u8] = include_bytes!("../assets/fonts/inter-var.woff2");
+const FONT_MONO_400: &[u8] = include_bytes!("../assets/fonts/jetbrains-mono-400.woff2");
+
+fn base64(data: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    for c in data.chunks(3) {
+        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        for i in 0..4 {
+            if i <= c.len() {
+                out.push(T[(n >> (18 - 6 * i) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+/// Replaces the `/*LD_FONTS*/` marker with @font-face rules for the bundled fonts.
+fn with_fonts(html: &str) -> String {
+    let face = |family: &str, weight: &str, data: &[u8]| {
+        format!(
+            "@font-face{{font-family:'{family}';font-weight:{weight};font-style:normal;font-display:block;src:url(data:font/woff2;base64,{}) format('woff2');}}",
+            base64(data)
+        )
+    };
+    let css = [
+        face("Chakra Petch", "600", FONT_CHAKRA_600),
+        face("Inter", "100 900", FONT_INTER_VAR),
+        face("JetBrains Mono", "400", FONT_MONO_400),
+    ]
+    .concat();
+    html.replacen("/*LD_FONTS*/", &css, 1)
+}
+
 const CLASSIC_W: f64 = 472.0;
 const CLASSIC_H: f64 = 160.0;
 const MODES_W: f64 = 472.0;
@@ -600,7 +637,7 @@ pub fn run_gui_app(
     let hud_webview = WebViewBuilder::new_with_web_context(&mut web_context)
         .with_transparent(true)
         .with_focused(false)
-        .with_html(HUD_HTML)
+        .with_html(with_fonts(HUD_HTML))
         .with_ipc_handler(move |req: Request<String>| {
             let _ = hud_proxy.send_event(GuiUserEvent::IpcHud(req.body().clone()));
         })
@@ -621,7 +658,7 @@ pub fn run_gui_app(
 
     let settings_proxy = proxy.clone();
     let settings_webview = WebViewBuilder::new_with_web_context(&mut web_context)
-        .with_html(SETTINGS_HTML)
+        .with_html(with_fonts(SETTINGS_HTML))
         .with_ipc_handler(move |req: Request<String>| {
             let _ = settings_proxy.send_event(GuiUserEvent::IpcSettings(req.body().clone()));
         })
@@ -1106,6 +1143,27 @@ pub fn run_gui_app(
             _ => {}
         }
     });
+}
+
+#[cfg(test)]
+mod font_tests {
+    use super::*;
+
+    #[test]
+    fn base64_matches_reference_vectors() {
+        assert_eq!(base64(b""), "");
+        assert_eq!(base64(b"f"), "Zg==");
+        assert_eq!(base64(b"fo"), "Zm8=");
+        assert_eq!(base64(b"foo"), "Zm9v");
+        assert_eq!(base64(b"foobar"), "Zm9vYmFy");
+    }
+
+    #[test]
+    fn fonts_are_injected_once() {
+        let out = with_fonts("<style>/*LD_FONTS*/</style>");
+        assert_eq!(out.matches("@font-face").count(), 3);
+        assert!(!out.contains("/*LD_FONTS*/"));
+    }
 }
 
 #[cfg(test)]
