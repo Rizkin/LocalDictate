@@ -1,3 +1,11 @@
+//! Global shortcuts via `RegisterHotKey`.
+//!
+//! An earlier version used a `WH_KEYBOARD_LL` hook. On machines running
+//! security suites with keylogger protection (e.g. Kaspersky) the hook was
+//! installed but never called, so no shortcut worked. `RegisterHotKey` is the
+//! sanctioned API for global shortcuts and is not treated as keylogging.
+//! Push-to-talk release is detected by polling the key state on a timer.
+
 use std::sync::{
     atomic::{AtomicU32, Ordering},
     mpsc, Arc, Mutex,
@@ -5,21 +13,19 @@ use std::sync::{
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use windows_sys::Win32::Foundation::{GetLastError, HINSTANCE, LPARAM, LRESULT, WPARAM};
-use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::Foundation::GetLastError;
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_F1, VK_F12,
-    VK_HOME, VK_INSERT, VK_LCONTROL, VK_LEFT, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_NEXT,
-    VK_OEM_1, VK_OEM_2, VK_OEM_3, VK_OEM_4, VK_OEM_5, VK_OEM_6, VK_OEM_7, VK_OEM_COMMA,
-    VK_OEM_MINUS, VK_OEM_PERIOD, VK_OEM_PLUS, VK_PRIOR, VK_RCONTROL, VK_RIGHT, VK_RMENU,
-    VK_RSHIFT, VK_RWIN, VK_RETURN, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
+    GetAsyncKeyState, RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT,
+    MOD_SHIFT, MOD_WIN, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_F1,
+    VK_F12, VK_HOME, VK_INSERT, VK_LEFT, VK_LWIN, VK_MENU, VK_NEXT, VK_OEM_1, VK_OEM_2,
+    VK_OEM_3, VK_OEM_4, VK_OEM_5, VK_OEM_6, VK_OEM_7, VK_OEM_COMMA, VK_OEM_MINUS,
+    VK_OEM_PERIOD, VK_OEM_PLUS, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_RWIN, VK_SHIFT, VK_SPACE,
+    VK_TAB, VK_UP,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, GetMessageW, PeekMessageW, PostThreadMessageW,
-    SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, HHOOK, KBDLLHOOKSTRUCT,
-    LLKHF_ALTDOWN, LLKHF_INJECTED, MSG, PM_NOREMOVE, WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP,
-    WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    GetMessageW, KillTimer, PeekMessageW, PostThreadMessageW, SetTimer, MSG, PM_NOREMOVE,
+    WM_APP, WM_HOTKEY, WM_QUIT, WM_TIMER,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,64 +87,6 @@ pub enum HookEvent {
     ToggleTriggered,
     CancelTriggered,
     ChangeModeTriggered,
-    ShortcutCaptured(String),
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct ModifierState {
-    pub ctrl: bool,
-    pub alt: bool,
-    pub shift: bool,
-    pub win: bool,
-}
-
-#[derive(Debug, Clone)]
-pub struct HookState {
-    pub config: ShortcutConfig,
-    pub recording_active: bool,
-    pub capture_mode: bool,
-    pub ptt_active: bool,
-    pub toggle_held: bool,
-    pub change_mode_held: bool,
-}
-
-impl HookState {
-    pub fn new(config: ShortcutConfig) -> Self {
-        Self {
-            config,
-            recording_active: false,
-            capture_mode: false,
-            ptt_active: false,
-            toggle_held: false,
-            change_mode_held: false,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct KeyTransitionResult {
-    pub event: Option<HookEvent>,
-    pub suppress: bool,
-}
-
-fn is_ctrl_vk(vk: u32) -> bool {
-    matches!(vk, x if x == VK_CONTROL as u32 || x == VK_LCONTROL as u32 || x == VK_RCONTROL as u32)
-}
-
-fn is_alt_vk(vk: u32) -> bool {
-    matches!(vk, x if x == VK_MENU as u32 || x == VK_LMENU as u32 || x == VK_RMENU as u32)
-}
-
-fn is_shift_vk(vk: u32) -> bool {
-    matches!(vk, x if x == VK_SHIFT as u32 || x == VK_LSHIFT as u32 || x == VK_RSHIFT as u32)
-}
-
-fn is_win_vk(vk: u32) -> bool {
-    matches!(vk, x if x == VK_LWIN as u32 || x == VK_RWIN as u32)
-}
-
-pub fn is_modifier_vk(vk: u32) -> bool {
-    is_ctrl_vk(vk) || is_alt_vk(vk) || is_shift_vk(vk) || is_win_vk(vk)
 }
 
 pub fn parse_shortcut(spec: &str) -> Result<ShortcutSpec, String> {
@@ -285,349 +233,165 @@ pub fn format_shortcut(spec: &ShortcutSpec) -> String {
     parts.join("+")
 }
 
-fn matches_spec(spec: ShortcutSpec, vk: u32, mods: ModifierState) -> bool {
-    spec.vk == vk
-        && spec.ctrl == mods.ctrl
-        && spec.alt == mods.alt
-        && spec.shift == mods.shift
-        && spec.win == mods.win
-}
-
-fn vk_releases_spec(spec: ShortcutSpec, vk: u32) -> bool {
-    vk == spec.vk
-        || (spec.ctrl && is_ctrl_vk(vk))
-        || (spec.alt && is_alt_vk(vk))
-        || (spec.shift && is_shift_vk(vk))
-        || (spec.win && is_win_vk(vk))
-}
-
-pub fn process_key_transition(
-    state: &mut HookState,
-    vk: u32,
-    is_key_down: bool,
-    mods: ModifierState,
-) -> KeyTransitionResult {
-    if is_key_down {
-        if state.capture_mode {
-            if is_modifier_vk(vk) {
-                return KeyTransitionResult {
-                    event: None,
-                    suppress: false,
-                };
-            }
-            state.capture_mode = false;
-            if vk == VK_ESCAPE as u32 {
-                return KeyTransitionResult {
-                    event: None,
-                    suppress: false,
-                };
-            }
-            let captured = format_shortcut(&ShortcutSpec {
-                ctrl: mods.ctrl,
-                alt: mods.alt,
-                shift: mods.shift,
-                win: mods.win,
-                vk,
-            });
-            return KeyTransitionResult {
-                event: Some(HookEvent::ShortcutCaptured(captured)),
-                suppress: true,
-            };
-        }
-
-        if let Some(ptt) = state.config.push_to_talk {
-            if matches_spec(ptt, vk, mods) {
-                if !state.ptt_active {
-                    state.ptt_active = true;
-                    return KeyTransitionResult {
-                        event: Some(HookEvent::PushToTalkDown),
-                        suppress: true,
-                    };
-                }
-                return KeyTransitionResult {
-                    event: None,
-                    suppress: true,
-                };
-            } else if state.ptt_active && vk == ptt.vk {
-                return KeyTransitionResult {
-                    event: None,
-                    suppress: true,
-                };
-            }
-        }
-
-        if let Some(toggle) = state.config.toggle {
-            if matches_spec(toggle, vk, mods) {
-                if !state.toggle_held {
-                    state.toggle_held = true;
-                    return KeyTransitionResult {
-                        event: Some(HookEvent::ToggleTriggered),
-                        suppress: true,
-                    };
-                }
-                return KeyTransitionResult {
-                    event: None,
-                    suppress: true,
-                };
-            }
-        }
-
-        if state.recording_active {
-            if let Some(cancel) = state.config.cancel {
-                if matches_spec(cancel, vk, mods) {
-                    state.ptt_active = false;
-                    return KeyTransitionResult {
-                        event: Some(HookEvent::CancelTriggered),
-                        suppress: true,
-                    };
-                }
-            }
-        }
-
-        if let Some(cm) = state.config.change_mode {
-            if matches_spec(cm, vk, mods) {
-                if !state.change_mode_held {
-                    state.change_mode_held = true;
-                    return KeyTransitionResult {
-                        event: Some(HookEvent::ChangeModeTriggered),
-                        suppress: true,
-                    };
-                }
-                return KeyTransitionResult {
-                    event: None,
-                    suppress: true,
-                };
-            }
-        }
-
-        return KeyTransitionResult {
-            event: None,
-            suppress: false,
-        };
-    }
-
-    if let Some(toggle) = state.config.toggle {
-        if state.toggle_held && vk_releases_spec(toggle, vk) {
-            state.toggle_held = false;
-        }
-    }
-    if let Some(cm) = state.config.change_mode {
-        if state.change_mode_held && vk_releases_spec(cm, vk) {
-            state.change_mode_held = false;
-        }
-    }
-
-    if state.ptt_active {
-        if let Some(ptt) = state.config.push_to_talk {
-            if vk_releases_spec(ptt, vk) {
-                state.ptt_active = false;
-                return KeyTransitionResult {
-                    event: Some(HookEvent::PushToTalkUp),
-                    suppress: !is_modifier_vk(vk),
-                };
-            }
-        }
-    }
-
-    KeyTransitionResult {
-        event: None,
-        suppress: false,
-    }
-}
-
-struct HookContext {
-    state: Mutex<HookState>,
-    tx: mpsc::Sender<HookEvent>,
-}
-
-static ACTIVE_HOOK: Mutex<Option<Arc<HookContext>>> = Mutex::new(None);
-
-unsafe fn is_key_down_async(vk: u16) -> bool {
-    GetAsyncKeyState(vk as i32) < 0
-}
-
-unsafe fn current_modifier_state(alt_flag_down: bool) -> ModifierState {
-    ModifierState {
-        ctrl: is_key_down_async(VK_CONTROL)
-            || is_key_down_async(VK_LCONTROL)
-            || is_key_down_async(VK_RCONTROL),
-        alt: alt_flag_down
-            || is_key_down_async(VK_MENU)
-            || is_key_down_async(VK_LMENU)
-            || is_key_down_async(VK_RMENU),
-        shift: is_key_down_async(VK_SHIFT)
-            || is_key_down_async(VK_LSHIFT)
-            || is_key_down_async(VK_RSHIFT),
-        win: is_key_down_async(VK_LWIN) || is_key_down_async(VK_RWIN),
-    }
-}
-
-unsafe extern "system" fn low_level_keyboard_proc(
-    n_code: i32,
-    w_param: WPARAM,
-    l_param: LPARAM,
-) -> LRESULT {
-    if n_code < 0 {
-        return CallNextHookEx(std::ptr::null_mut(), n_code, w_param, l_param);
-    }
-
-    let msg_id = w_param as u32;
-    let is_key_down = match msg_id {
-        WM_KEYDOWN | WM_SYSKEYDOWN => true,
-        WM_KEYUP | WM_SYSKEYUP => false,
-        _ => return CallNextHookEx(std::ptr::null_mut(), n_code, w_param, l_param),
+/// Appends a line to the file named by `LOCALDICTATE_DEBUG_LOG`, if set.
+pub fn debug_log(msg: impl FnOnce() -> String) {
+    use std::io::Write;
+    static PATH: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    let Some(path) = PATH.get_or_init(|| std::env::var("LOCALDICTATE_DEBUG_LOG").ok()) else {
+        return;
     };
-
-    if l_param == 0 {
-        return CallNextHookEx(std::ptr::null_mut(), n_code, w_param, l_param);
-    }
-    let kb = &*(l_param as *const KBDLLHOOKSTRUCT);
-    if (kb.flags & LLKHF_INJECTED) != 0 {
-        return CallNextHookEx(std::ptr::null_mut(), n_code, w_param, l_param);
-    }
-
-    let ctx_opt = ACTIVE_HOOK.lock().ok().and_then(|g| g.as_ref().cloned());
-    let Some(ctx) = ctx_opt else {
-        return CallNextHookEx(std::ptr::null_mut(), n_code, w_param, l_param);
-    };
-
-    let alt_down = is_key_down && (kb.flags & LLKHF_ALTDOWN) != 0;
-    let mods = current_modifier_state(alt_down);
-
-    let res = {
-        let Ok(mut st) = ctx.state.lock() else {
-            return CallNextHookEx(std::ptr::null_mut(), n_code, w_param, l_param);
-        };
-        process_key_transition(&mut st, kb.vkCode, is_key_down, mods)
-    };
-
-    if let Some(ev) = res.event {
-        let _ = ctx.tx.send(ev);
-    }
-
-    if res.suppress {
-        1
-    } else {
-        CallNextHookEx(std::ptr::null_mut(), n_code, w_param, l_param)
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let t = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        let _ = writeln!(f, "{t} {}", msg());
     }
 }
 
+const ID_PTT: i32 = 1;
+const ID_TOGGLE: i32 = 2;
+const ID_CANCEL: i32 = 3;
+const ID_CHANGE_MODE: i32 = 4;
+const WM_RESYNC: u32 = WM_APP + 1;
+const PTT_POLL_MS: u32 = 15;
+
+#[derive(Debug, Clone)]
+struct HotkeyState {
+    config: ShortcutConfig,
+    recording_active: bool,
+    capture_mode: bool,
+}
+
+/// Which shortcuts should be registered right now, keyed by hotkey id.
+/// Nothing is registered while the Settings window captures a new shortcut,
+/// and Cancel (usually Esc) is only claimed while recording.
+fn active_hotkeys(st: &HotkeyState) -> Vec<(i32, ShortcutSpec)> {
+    if st.capture_mode {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut add = |id: i32, spec: Option<ShortcutSpec>| {
+        if let Some(spec) = spec {
+            if !out.iter().any(|(_, s)| *s == spec) {
+                out.push((id, spec));
+            }
+        }
+    };
+    add(ID_PTT, st.config.push_to_talk);
+    add(ID_TOGGLE, st.config.toggle);
+    add(ID_CHANGE_MODE, st.config.change_mode);
+    if st.recording_active {
+        add(ID_CANCEL, st.config.cancel);
+    }
+    out
+}
+
+fn hotkey_modifiers(spec: ShortcutSpec) -> u32 {
+    let mut m = MOD_NOREPEAT;
+    if spec.ctrl {
+        m |= MOD_CONTROL;
+    }
+    if spec.alt {
+        m |= MOD_ALT;
+    }
+    if spec.shift {
+        m |= MOD_SHIFT;
+    }
+    if spec.win {
+        m |= MOD_WIN;
+    }
+    m
+}
+
+/// True once any key that makes up `spec` is no longer held.
+fn ptt_released(spec: ShortcutSpec, is_down: impl Fn(u16) -> bool) -> bool {
+    !is_down(spec.vk as u16)
+        || (spec.ctrl && !is_down(VK_CONTROL))
+        || (spec.alt && !is_down(VK_MENU))
+        || (spec.shift && !is_down(VK_SHIFT))
+        || (spec.win && !is_down(VK_LWIN) && !is_down(VK_RWIN))
+}
+
+fn event_for_id(id: i32) -> Option<HookEvent> {
+    match id {
+        ID_TOGGLE => Some(HookEvent::ToggleTriggered),
+        ID_CANCEL => Some(HookEvent::CancelTriggered),
+        ID_CHANGE_MODE => Some(HookEvent::ChangeModeTriggered),
+        _ => None,
+    }
+}
+
+/// Owns a thread that registers the global shortcuts and turns `WM_HOTKEY`
+/// messages into `HookEvent`s.
 pub struct KeyboardHookManager {
-    ctx: Arc<HookContext>,
+    state: Arc<Mutex<HotkeyState>>,
     thread_id: Arc<AtomicU32>,
     thread: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl KeyboardHookManager {
     pub fn start(config: ShortcutConfig, tx: mpsc::Sender<HookEvent>) -> Result<Self, String> {
-        let ctx = Arc::new(HookContext {
-            state: Mutex::new(HookState::new(config)),
-            tx,
-        });
+        let state = Arc::new(Mutex::new(HotkeyState {
+            config,
+            recording_active: false,
+            capture_mode: false,
+        }));
         let thread_id = Arc::new(AtomicU32::new(0));
-
-        let ctx_thread = Arc::clone(&ctx);
+        let st_thread = Arc::clone(&state);
         let tid_thread = Arc::clone(&thread_id);
-        let (startup_tx, startup_rx) = mpsc::channel::<Result<(), String>>();
+        let (startup_tx, startup_rx) = mpsc::channel::<()>();
 
         let handle = thread::Builder::new()
-            .name("localdictate-kb-hook".to_string())
-            .spawn(move || unsafe {
-                let tid = GetCurrentThreadId();
-                tid_thread.store(tid, Ordering::SeqCst);
+            .name("localdictate-hotkeys".to_string())
+            .spawn(move || unsafe { hotkey_thread(st_thread, tid_thread, tx, startup_tx) })
+            .map_err(|e| format!("Failed spawning hotkey thread: {e}"))?;
 
-                let mut msg: MSG = std::mem::zeroed();
-                let _ = PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_NOREMOVE);
-
-                if let Ok(mut slot) = ACTIVE_HOOK.lock() {
-                    *slot = Some(Arc::clone(&ctx_thread));
-                }
-
-                let hinst: HINSTANCE = GetModuleHandleW(std::ptr::null());
-                let hook: HHOOK =
-                    SetWindowsHookExW(WH_KEYBOARD_LL, Some(low_level_keyboard_proc), hinst, 0);
-                if hook.is_null() {
-                    let err = GetLastError();
-                    if let Ok(mut slot) = ACTIVE_HOOK.lock() {
-                        if slot.as_ref().is_some_and(|cur| Arc::ptr_eq(cur, &ctx_thread)) {
-                            *slot = None;
-                        }
-                    }
-                    tid_thread.store(0, Ordering::SeqCst);
-                    let _ = startup_tx.send(Err(format!(
-                        "SetWindowsHookExW(WH_KEYBOARD_LL) failed (error={err})"
-                    )));
-                    return;
-                }
-
-                let _ = startup_tx.send(Ok(()));
-
-                while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
-                    TranslateMessage(&msg);
-                    DispatchMessageW(&msg);
-                }
-
-                let _ = UnhookWindowsHookEx(hook);
-                if let Ok(mut slot) = ACTIVE_HOOK.lock() {
-                    if slot.as_ref().is_some_and(|cur| Arc::ptr_eq(cur, &ctx_thread)) {
-                        *slot = None;
-                    }
-                }
-                tid_thread.store(0, Ordering::SeqCst);
-            })
-            .map_err(|e| format!("Failed spawning keyboard hook thread: {e}"))?;
-
-        match startup_rx.recv_timeout(Duration::from_secs(2)) {
-            Ok(Ok(())) => Ok(Self {
-                ctx,
+        if startup_rx.recv_timeout(Duration::from_secs(2)).is_err() {
+            let mgr = Self {
+                state,
                 thread_id,
                 thread: Mutex::new(Some(handle)),
-            }),
-            Ok(Err(e)) => {
-                let _ = handle.join();
-                Err(e)
-            }
-            Err(_) => {
-                let tid = thread_id.load(Ordering::SeqCst);
-                if tid != 0 {
-                    unsafe {
-                        let _ = PostThreadMessageW(tid, WM_QUIT, 0, 0);
-                    }
-                }
-                let _ = handle.join();
-                Err("Keyboard hook thread failed to start in time".to_string())
+            };
+            mgr.stop();
+            return Err("Hotkey thread failed to start in time".to_string());
+        }
+        Ok(Self {
+            state,
+            thread_id,
+            thread: Mutex::new(Some(handle)),
+        })
+    }
+
+    fn update(&self, f: impl FnOnce(&mut HotkeyState)) {
+        if let Ok(mut st) = self.state.lock() {
+            f(&mut st);
+        }
+        let tid = self.thread_id.load(Ordering::SeqCst);
+        if tid != 0 {
+            unsafe {
+                let _ = PostThreadMessageW(tid, WM_RESYNC, 0, 0);
             }
         }
     }
 
     pub fn set_recording_active(&self, active: bool) {
-        if let Ok(mut st) = self.ctx.state.lock() {
-            st.recording_active = active;
-            if !active {
-                st.ptt_active = false;
-            }
-        }
+        self.update(|st| st.recording_active = active);
     }
 
     pub fn begin_shortcut_capture(&self) {
-        if let Ok(mut st) = self.ctx.state.lock() {
-            st.capture_mode = true;
-        }
+        self.update(|st| st.capture_mode = true);
     }
 
     pub fn cancel_shortcut_capture(&self) {
-        if let Ok(mut st) = self.ctx.state.lock() {
-            st.capture_mode = false;
-        }
+        self.update(|st| st.capture_mode = false);
     }
 
     pub fn update_shortcuts(&self, cfg: ShortcutConfig) {
-        if let Ok(mut st) = self.ctx.state.lock() {
+        self.update(|st| {
             st.config = cfg;
-            st.ptt_active = false;
-            st.toggle_held = false;
-            st.change_mode_held = false;
-        }
+            st.capture_mode = false;
+        });
     }
 
     pub fn stop(&self) {
@@ -653,24 +417,95 @@ impl Drop for KeyboardHookManager {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::mem::size_of;
+unsafe fn hotkey_thread(
+    state: Arc<Mutex<HotkeyState>>,
+    tid_out: Arc<AtomicU32>,
+    tx: mpsc::Sender<HookEvent>,
+    startup_tx: mpsc::Sender<()>,
+) {
+    let mut msg: MSG = std::mem::zeroed();
+    // Create the thread's message queue before anyone posts to it.
+    let _ = PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_NOREMOVE);
+    tid_out.store(GetCurrentThreadId(), Ordering::SeqCst);
 
-    fn mods(ctrl: bool, alt: bool, shift: bool, win: bool) -> ModifierState {
-        ModifierState {
-            ctrl,
-            alt,
-            shift,
-            win,
+    let mut registered: Vec<(i32, ShortcutSpec)> = Vec::new();
+    let mut ptt: Option<ShortcutSpec> = None;
+    let mut ptt_timer: usize = 0;
+
+    let resync = |registered: &mut Vec<(i32, ShortcutSpec)>| {
+        let want = state.lock().map(|st| active_hotkeys(&st)).unwrap_or_default();
+        if *registered == want {
+            return;
+        }
+        for (id, _) in registered.drain(..) {
+            UnregisterHotKey(std::ptr::null_mut(), id);
+        }
+        for (id, spec) in want {
+            if RegisterHotKey(std::ptr::null_mut(), id, hotkey_modifiers(spec), spec.vk) != 0 {
+                registered.push((id, spec));
+            } else {
+                let err = GetLastError();
+                eprintln!(
+                    "LocalDictate: could not register shortcut {} (error {err}); another app may own it",
+                    format_shortcut(&spec)
+                );
+                debug_log(|| format!("register {} failed error={err}", format_shortcut(&spec)));
+            }
+        }
+        debug_log(|| format!("registered {registered:?}"));
+    };
+
+    resync(&mut registered);
+    let _ = startup_tx.send(());
+
+    while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
+        match msg.message {
+            WM_RESYNC => resync(&mut registered),
+            WM_HOTKEY => {
+                let id = msg.wParam as i32;
+                debug_log(|| format!("WM_HOTKEY id={id}"));
+                if id == ID_PTT {
+                    let spec = registered.iter().find(|(i, _)| *i == ID_PTT).map(|(_, s)| *s);
+                    if ptt.is_none() {
+                        if let Some(spec) = spec {
+                            ptt = Some(spec);
+                            ptt_timer = SetTimer(std::ptr::null_mut(), 0, PTT_POLL_MS, None);
+                            let _ = tx.send(HookEvent::PushToTalkDown);
+                        }
+                    }
+                } else if let Some(ev) = event_for_id(id) {
+                    let _ = tx.send(ev);
+                }
+            }
+            WM_TIMER if ptt_timer != 0 && msg.wParam == ptt_timer => {
+                if let Some(spec) = ptt {
+                    if ptt_released(spec, |vk| GetAsyncKeyState(vk as i32) < 0) {
+                        KillTimer(std::ptr::null_mut(), ptt_timer);
+                        ptt_timer = 0;
+                        ptt = None;
+                        let _ = tx.send(HookEvent::PushToTalkUp);
+                    }
+                }
+            }
+            _ => {}
         }
     }
 
+    if ptt_timer != 0 {
+        KillTimer(std::ptr::null_mut(), ptt_timer);
+    }
+    for (id, _) in registered {
+        UnregisterHotKey(std::ptr::null_mut(), id);
+    }
+    tid_out.store(0, Ordering::SeqCst);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
     #[test]
     fn parse_and_format_shortcuts() {
-        let _ = size_of::<KBDLLHOOKSTRUCT>();
-
         let ptt = parse_shortcut("Ctrl+Space").unwrap();
         assert_eq!(
             ptt,
@@ -707,144 +542,52 @@ mod tests {
         assert!(parse_shortcut("f13").is_err());
     }
 
-    #[test]
-    fn ptt_press_repeat_and_release_transitions() {
-        let cfg = ShortcutConfig::from_strings("ctrl+space", "ctrl+shift+space", "esc", "ctrl+alt+k").unwrap();
-        let mut st = HookState::new(cfg);
-
-        // Unrelated key passes through.
-        let r = process_key_transition(&mut st, b'A' as u32, true, mods(false, false, false, false));
-        assert_eq!(r, KeyTransitionResult { event: None, suppress: false });
-
-        // Press Ctrl+Space -> Down + suppressed.
-        let r = process_key_transition(&mut st, VK_SPACE as u32, true, mods(true, false, false, false));
-        assert_eq!(
-            r,
-            KeyTransitionResult {
-                event: Some(HookEvent::PushToTalkDown),
-                suppress: true
-            }
-        );
-        assert!(st.ptt_active);
-
-        // Auto-repeat Space while holding -> suppressed, no duplicate Down event.
-        let r = process_key_transition(&mut st, VK_SPACE as u32, true, mods(true, false, false, false));
-        assert_eq!(r, KeyTransitionResult { event: None, suppress: true });
-
-        // Release Space -> Up + suppressed.
-        let r = process_key_transition(&mut st, VK_SPACE as u32, false, mods(true, false, false, false));
-        assert_eq!(
-            r,
-            KeyTransitionResult {
-                event: Some(HookEvent::PushToTalkUp),
-                suppress: true
-            }
-        );
-        assert!(!st.ptt_active);
-
-        // Press again and release via Ctrl modifier instead of Space -> Up, modifier release not swallowed.
-        let r = process_key_transition(&mut st, VK_SPACE as u32, true, mods(true, false, false, false));
-        assert_eq!(r.event, Some(HookEvent::PushToTalkDown));
-        let r = process_key_transition(&mut st, VK_LCONTROL as u32, false, mods(false, false, false, false));
-        assert_eq!(
-            r,
-            KeyTransitionResult {
-                event: Some(HookEvent::PushToTalkUp),
-                suppress: false
-            }
-        );
-        assert!(!st.ptt_active);
+    fn state(recording: bool, capture: bool) -> HotkeyState {
+        HotkeyState {
+            config: ShortcutConfig::default(),
+            recording_active: recording,
+            capture_mode: capture,
+        }
     }
 
     #[test]
-    fn single_key_period_ptt_suppresses_repeats() {
-        let cfg = ShortcutConfig::from_strings(".", "ctrl+shift+space", "esc", "").unwrap();
-        let mut st = HookState::new(cfg);
-
-        let r1 = process_key_transition(&mut st, VK_OEM_PERIOD as u32, true, mods(false, false, false, false));
-        assert_eq!(r1.event, Some(HookEvent::PushToTalkDown));
-        assert!(r1.suppress);
-
-        let r2 = process_key_transition(&mut st, VK_OEM_PERIOD as u32, true, mods(false, false, false, false));
-        assert_eq!(r2, KeyTransitionResult { event: None, suppress: true });
-
-        let r3 = process_key_transition(&mut st, VK_OEM_PERIOD as u32, false, mods(false, false, false, false));
-        assert_eq!(r3.event, Some(HookEvent::PushToTalkUp));
-        assert!(r3.suppress);
+    fn cancel_is_only_claimed_while_recording() {
+        let ids = |st: &HotkeyState| active_hotkeys(st).into_iter().map(|(id, _)| id).collect::<Vec<_>>();
+        assert_eq!(ids(&state(false, false)), vec![ID_PTT, ID_TOGGLE, ID_CHANGE_MODE]);
+        assert_eq!(ids(&state(true, false)), vec![ID_PTT, ID_TOGGLE, ID_CHANGE_MODE, ID_CANCEL]);
+        assert!(ids(&state(true, true)).is_empty());
     }
 
     #[test]
-    fn toggle_cancel_and_change_mode_transitions() {
-        let cfg = ShortcutConfig::default();
-        let mut st = HookState::new(cfg);
-
-        // Esc when not recording MUST NOT trigger or suppress.
-        let r = process_key_transition(&mut st, VK_ESCAPE as u32, true, mods(false, false, false, false));
-        assert_eq!(r, KeyTransitionResult { event: None, suppress: false });
-
-        // Toggle shortcut triggers once and suppresses repeat until released.
-        let r = process_key_transition(&mut st, VK_SPACE as u32, true, mods(true, false, true, false));
-        assert_eq!(r.event, Some(HookEvent::ToggleTriggered));
-        assert!(r.suppress);
-
-        let r_rep = process_key_transition(&mut st, VK_SPACE as u32, true, mods(true, false, true, false));
-        assert_eq!(r_rep, KeyTransitionResult { event: None, suppress: true });
-
-        let _ = process_key_transition(&mut st, VK_SPACE as u32, false, mods(true, false, true, false));
-
-        // Esc when recording MUST trigger CancelTriggered and suppress.
-        st.recording_active = true;
-        let r = process_key_transition(&mut st, VK_ESCAPE as u32, true, mods(false, false, false, false));
-        assert_eq!(
-            r,
-            KeyTransitionResult {
-                event: Some(HookEvent::CancelTriggered),
-                suppress: true
-            }
-        );
-        st.recording_active = false;
-
-        // Change mode shortcut.
-        let r = process_key_transition(&mut st, b'K' as u32, true, mods(true, true, false, false));
-        assert_eq!(
-            r,
-            KeyTransitionResult {
-                event: Some(HookEvent::ChangeModeTriggered),
-                suppress: true
-            }
-        );
+    fn duplicate_shortcuts_register_once() {
+        let mut st = state(false, false);
+        st.config = ShortcutConfig::from_strings(".", ".", "esc", "").unwrap();
+        let got = active_hotkeys(&st);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].0, ID_PTT);
     }
 
     #[test]
-    fn shortcut_capture_mode_ignores_modifiers_and_cancels_on_esc() {
-        let mut st = HookState::new(ShortcutConfig::default());
-        st.capture_mode = true;
-
-        // Lone Ctrl down does not capture.
-        let r = process_key_transition(&mut st, VK_LCONTROL as u32, true, mods(true, false, false, false));
-        assert_eq!(r, KeyTransitionResult { event: None, suppress: false });
-        assert!(st.capture_mode);
-
-        // Esc cancels capture cleanly without suppressing.
-        let r = process_key_transition(&mut st, VK_ESCAPE as u32, true, mods(false, false, false, false));
-        assert_eq!(r, KeyTransitionResult { event: None, suppress: false });
-        assert!(!st.capture_mode);
-
-        // Capture a real combo.
-        st.capture_mode = true;
-        let r = process_key_transition(&mut st, b'D' as u32, true, mods(true, false, true, false));
-        assert_eq!(
-            r,
-            KeyTransitionResult {
-                event: Some(HookEvent::ShortcutCaptured("ctrl+shift+d".to_string())),
-                suppress: true
-            }
-        );
-        assert!(!st.capture_mode);
+    fn ptt_release_tracks_key_and_modifiers() {
+        let spec = parse_shortcut("ctrl+space").unwrap();
+        let held = |keys: &'static [u16]| move |vk: u16| keys.contains(&vk);
+        assert!(!ptt_released(spec, held(&[VK_SPACE, VK_CONTROL])));
+        assert!(ptt_released(spec, held(&[VK_CONTROL])));
+        assert!(ptt_released(spec, held(&[VK_SPACE])));
+        let dot = parse_shortcut(".").unwrap();
+        assert!(!ptt_released(dot, held(&[VK_OEM_PERIOD])));
+        assert!(ptt_released(dot, held(&[])));
     }
 
     #[test]
-    fn hook_manager_start_and_stop_lifecycle() {
+    fn modifiers_map_to_register_hotkey_flags() {
+        let spec = parse_shortcut("ctrl+shift+space").unwrap();
+        assert_eq!(hotkey_modifiers(spec), MOD_NOREPEAT | MOD_CONTROL | MOD_SHIFT);
+        assert_eq!(hotkey_modifiers(parse_shortcut(".").unwrap()), MOD_NOREPEAT);
+    }
+
+    #[test]
+    fn manager_start_update_and_stop() {
         let (tx, _rx) = mpsc::channel();
         let mgr = KeyboardHookManager::start(ShortcutConfig::default(), tx).unwrap();
         mgr.set_recording_active(true);

@@ -3253,10 +3253,25 @@
     if (ev.altKey) mods.push('alt');
     if (ev.metaKey) mods.push('win');
 
-    var normKey = key === ' ' ? 'space' : key.toLowerCase();
+    // Prefer the physical key so Shift+. records '.', not '>'.
+    var code = ev.code || '';
+    var CODE_KEYS = {
+      Space: 'space', Enter: 'enter', Tab: 'tab', Backspace: 'backspace', Delete: 'delete',
+      Insert: 'insert', Home: 'home', End: 'end', PageUp: 'pageup', PageDown: 'pagedown',
+      ArrowLeft: 'left', ArrowUp: 'up', ArrowRight: 'right', ArrowDown: 'down',
+      Period: '.', Comma: ',', Slash: '/', Semicolon: ';', Quote: "'", BracketLeft: '[',
+      BracketRight: ']', Backslash: '\\', Minus: '-', Equal: '=', Backquote: '`'
+    };
+    var normKey = CODE_KEYS[code] ||
+      (/^Key[A-Z]$/.test(code) ? code.slice(3).toLowerCase() : null) ||
+      (/^Digit[0-9]$/.test(code) ? code.slice(5) : null) ||
+      (/^F([1-9]|1[0-2])$/.test(code) ? code.toLowerCase() : null) ||
+      (key === ' ' ? 'space' : key.toLowerCase());
     mods.push(normKey);
     var combo = mods.join('+');
-    window.onShortcutCaptured(state.capturing_field, combo);
+    var field = state.capturing_field;
+    sendIpc({ cmd: 'cancel_shortcut_capture' });
+    window.onShortcutCaptured(field, combo);
   }, true);
 
   // Sound Controls

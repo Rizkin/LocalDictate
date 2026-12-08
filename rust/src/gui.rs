@@ -720,6 +720,11 @@ pub fn run_gui_app(
 
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
+        if let Event::UserEvent(ref ue) = event {
+            if !matches!(ue, GuiUserEvent::Tick) {
+                crate::hotkey_hook::debug_log(|| format!("event {ue:?} state={:?}", app.state()));
+            }
+        }
 
         match event {
             Event::WindowEvent {
@@ -807,16 +812,6 @@ pub fn run_gui_app(
                 HookEvent::ChangeModeTriggered => {
                     layout.mode_switcher_open = !layout.mode_switcher_open;
                     sync_hud(&hud_window, &hud_webview, &app, &mut layout);
-                }
-                HookEvent::ShortcutCaptured(combo) => {
-                    let field = app.capturing_shortcut_field().unwrap_or_default();
-                    app.set_capturing_shortcut_field(None);
-                    if !field.is_empty() {
-                        let f_json = serde_json::to_string(&field).unwrap_or_else(|_| "\"\"".to_string());
-                        let c_json = serde_json::to_string(&combo).unwrap_or_else(|_| "\"\"".to_string());
-                        let _ = settings_webview
-                            .evaluate_script(&format!("window.onShortcutCaptured({f_json}, {c_json});"));
-                    }
                 }
             },
 
