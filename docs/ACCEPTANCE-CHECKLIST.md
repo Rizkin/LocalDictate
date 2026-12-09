@@ -64,3 +64,9 @@ Do each row in **Notepad**, a **browser text box** (for example Gmail or ChatGPT
 
 - [ ] **All items PASS. The release is accepted.**
 - Failures and follow-ups:
+
+## Sign-off log
+
+| Date | Version | Tester | Setup | Result |
+|---|---|---|---|---|
+| 2026-12-09 | v2.0.0 (installer from GitHub release, commit 5f3d56f) | Rizkin | Windows 11, Kaspersky, fresh per-user install with default settings | All items PASS. Accepted. |

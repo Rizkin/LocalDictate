@@ -2,7 +2,7 @@
 
 - **Last updated:** 2026-12-09
 - **Release:** v2.0.0 (native Rust app, one-click installer on GitHub Releases).
-- **Status:** **NOT YET ACCEPTED.** Automated tests and an installed-copy transcription pass. The human end-to-end checklist in [ACCEPTANCE-CHECKLIST.md](../ACCEPTANCE-CHECKLIST.md) has not been recorded. Readiness is a gate, not a percentage: the app is "ready" only when every item in that checklist passes.
+- **Status:** **ACCEPTED** (v2.0.0, 2026-12-09). The operator ran every item in [ACCEPTANCE-CHECKLIST.md](../ACCEPTANCE-CHECKLIST.md) on the installed release and all passed. This includes Mode Switcher keyboard input and paste into three apps.
 - **Superseded:** the `99.0%` weighted readiness in `ORCHESTRATION-STATE.json` and the earlier "READY FOR OPERATOR ACCEPTANCE" status. They were self-scored and were set while the `WH_KEYBOARD_LL` hook was dead on the real machine.
 
 ## What is verified (2026-12-09, commit 5f3d56f and later)
@@ -11,14 +11,12 @@
 - **Installer:** `LocalDictate-Setup.exe` installs per-user to `%LOCALAPPDATA%\Programs\LocalDictate`, creates the Start Menu shortcut, and the installed `localdictate-tray.exe --check` returns `"ok": true` with `"model_ready": true`.
 - **Bundled model:** with `LOCALAPPDATA` and `USERPROFILE` pointed at an empty folder, the installed copy transcribed `beckett.wav` correctly, so it uses the model shipped in the installer.
 - **UI:** HUD (9 states) and Settings (7 tabs at 1020x648 and 840x528) checked from headless-Chrome screenshots. Animations not checked.
-- **Informal use:** the operator reported "functionality looks good" after using the build. Not recorded as a checklist.
+- **Human acceptance:** full checklist passed on 2026-12-09 (see sign-off log in the checklist).
 
 ## Not verified
 
-- Human end-to-end checklist (toggle, push-to-talk, Esc, mode switch, paste into 3 apps). **Gate 1.**
-- Mode Switcher keyboard input (arrows, Enter, `1`–`4`) while the HUD window has `WS_EX_NOACTIVATE`.
 - Install on a clean Windows PC or VM (only tested on the development machine).
-- Antivirus behavior of the installed path (Kaspersky rules on the dev machine pointed at the project folder).
+- Antivirus on other machines. Kaspersky was running during acceptance and did not block the installed app, but this machine may still have old dev exclusions.
 - v2 latency and memory. The figures in `DEVELOPER.md` and `moonshine-metrics.json` are v1 (pre-WebView2).
 - Paste into elevated (admin) windows and over RDP.
 
