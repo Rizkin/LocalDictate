@@ -36,7 +36,7 @@ You need Windows 10/11 x64, Rust (`x86_64-pc-windows-msvc`), Visual Studio Build
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install moonshine-voice==0.1.6
-.\.venv\Scripts\python.exe -m moonshine_voice.download --language en --model-arch 4
+.\.venv\Scripts\python.exe -m moonshine_voice.download --stt --language en --model-arch 4
 ```
 
 This puts `moonshine.dll` and `onnxruntime.dll` in `.venv\Lib\site-packages\moonshine_voice\`, and the model (136 MB) in `%LOCALAPPDATA%\moonshine_voice\moonshine_voice\Cache\download.moonshine.ai\model\small-streaming-en\quantized_26_11_02`.
@@ -83,6 +83,7 @@ Debugging: set `LOCALDICTATE_DEBUG_LOG=C:\path\to\log.txt` to log shortcut regis
 - **Hidden windows hide their WebView2 controller too** (`WebView::set_visible`). Hiding only the Win32 window keeps WebView2 rendering, and v2.0.0 idled at about 40% of a CPU core because of it.
 - **Audio:** WASAPI via cpal. Each endpoint gets a 2.5 s startup timeout, and System Default falls back to the next device. Any native format is downmixed and resampled to 16 kHz.
 - **Paste:** puts the text on the clipboard, sends Ctrl+V, then restores the previous clipboard (`preserve_clipboard`).
+- **App icon:** `rust/build.rs` links `rust/assets/localdictate.res` into both exes so Explorer, the Start Menu and the taskbar show it. After changing `localdictate.ico`, regenerate it with `rc.exe /fo localdictate.res localdictate.rc` in `rust/assets` (rc.exe is in the Windows SDK).
 - **Offline:** the pages contain no external URLs and no `innerHTML`. Fonts are embedded.
 
 ## Config reference (`localdictate.config.json`)

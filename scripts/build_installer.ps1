@@ -5,8 +5,8 @@
 # (or the .venv moonshine_voice package), and the Moonshine small-streaming-en
 # model (downloaded once by the Python package into %LOCALAPPDATA%\moonshine_voice).
 #
-# Usage:  powershell -ExecutionPolicy Bypass -File scripts\build_installer.ps1 [-Version 2.0.1]
-param([string]$Version = "2.0.1")
+# Usage:  powershell -ExecutionPolicy Bypass -File scripts\build_installer.ps1 [-Version 2.0.2]
+param([string]$Version = "2.0.2")
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 $stage = Join-Path $root "installer\stage"

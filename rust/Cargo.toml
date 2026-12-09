@@ -1,6 +1,6 @@
 [package]
 name = "localdictate"
-version = "2.0.1"
+version = "2.0.2"
 edition = "2021"
 description = "Native Windows offline dictation application powered by Moonshine Voice"
 
