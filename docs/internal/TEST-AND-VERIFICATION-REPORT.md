@@ -1,5 +1,7 @@
 # Test and Verification Report (LocalDictate v2)
 
+> **Historical snapshot, 2026-12-08.** Written while v2 used a `WH_KEYBOARD_LL` hook, which turned out never to fire under Kaspersky and was replaced by `RegisterHotKey` (commit `ce414fd`). "Hook launched cleanly" below means it installed, not that it worked. Current status: [PROJECT-STATUS.md](PROJECT-STATUS.md).
+
 ## 1. Python Automated Test Suite (`.venv`)
 
 - **Full live run (`pytest tests -v`):** **`99 passed, 0 failed in 4.63s`** (executed with `LOCALDICTATE_TEST_WAV=<test_speech.wav>`), covering unit tests, config/v2 migration (`test_v2_roundtrip_and_legacy_v1_load`), mode-aware text cleaning (`test_transcript_cleaner_modes`), Win64 `INPUT` (`sizeof == 40`), clipboard/paste round-trip, offline Moonshine batch + streaming WAV checks, live WASAPI mic capture (`test_windows_mic_recorder_live_capture_no_hang`), and named WASAPI capture (`test_windows_mic_recorder_wasapi_named_device_resample_live`).

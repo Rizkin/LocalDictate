@@ -2,11 +2,11 @@
 
 Lightweight, fully offline Windows dictation application powered by [Moonshine Voice](https://github.com/moonshine-ai/moonshine) (`ModelArch.SMALL_STREAMING = 4` on CPU).
 
-**v2 — Superwhisper-inspired Edition.** The native build now captures audio through Windows WASAPI instead of `winmm`, drives dictation from a global low-level keyboard hook (push-to-talk, toggle, cancel, change mode), cleans transcripts per dictation mode, and shows a floating recording HUD plus a dark-mode Settings & Control Center with transcript history.
+**v2 — Superwhisper-inspired Edition.** The native build now captures audio through Windows WASAPI instead of `winmm`, drives dictation from global shortcuts registered with `RegisterHotKey` (push-to-talk, toggle, cancel, change mode), cleans transcripts per dictation mode, and shows a floating recording HUD plus a dark-mode Settings & Control Center with transcript history.
 
 Includes both:
 
-- **Native Rust implementation (`rust/`):** Zero-Python runtime (`2,125,824` bytes / `~2.03 MiB` per release binary: `localdictate.exe` + windowless `localdictate-tray.exe`), direct C ABI bindings to `moonshine.dll`, asynchronous model preloading, and live streaming while speaking. The complete v2 experience lives here: WASAPI capture (`cpal 0.18`), the `WH_KEYBOARD_LL` hook, and the HUD + Settings UI (`tao 0.38` + `wry 0.58`, WebView2).
+- **Native Rust implementation (`rust/`):** Zero-Python runtime (`2,125,824` bytes / `~2.03 MiB` per release binary: `localdictate.exe` + windowless `localdictate-tray.exe`), direct C ABI bindings to `moonshine.dll`, asynchronous model preloading, and live streaming while speaking. The complete v2 experience lives here: WASAPI capture (`cpal 0.18`), `RegisterHotKey` global shortcuts, and the HUD + Settings UI (`tao 0.38` + `wry 0.58`, WebView2).
 - **Python implementation (`localdictate/`):** Modular package sharing the exact `localdictate.config.json` format, with zero-copy NumPy `float32` pointers, live streaming, background model preloading, `50 ms` capture blocks, and non-blocking clipboard restoration. It picks up the v2 WASAPI-first capture (`sounddevice`), the v2 config fields, and the mode-aware cleaner, and keeps the simple `RegisterHotKey` toggle + tray icon.
 
 ## Building the Windows installer
@@ -32,9 +32,11 @@ To publish: `gh release create vX.Y.Z installer\output\LocalDictate-Setup.exe`. 
 - Python opens each candidate on a worker thread that calls `CoInitializeEx(None, 0)` (COM MTA), so capture can start safely from any thread. It also retries at the device's native sample rate / channel count when the configured format is rejected.
 - Rust accepts the device's native sample format (`F32` / `I16` / `U16` / `I32` / `F64`), downmixes to mono, and resamples (`48 kHz` / `44.1 kHz` → `16 kHz`) with a stateful `LinearResampler` that carries its tail across chunks. It also keeps a 64-bin smoothed level ring for the HUD waveform and exposes `MicLevelMonitor` for the Settings input meter.
 
-### Global Low-Level Keyboard Hook (`rust/src/hotkey_hook.rs`)
+### Global Shortcuts (`rust/src/hotkey_hook.rs`)
 
-- Win32 `WH_KEYBOARD_LL` hook on its own thread. Injected events (`LLKHF_INJECTED`) are passed straight through, so LocalDictate's own `SendInput` Ctrl+V paste never triggers a hotkey. Key auto-repeat is suppressed while a shortcut is held.
+- Win32 `RegisterHotKey` on its own message thread, with `MOD_NOREPEAT` so auto-repeat never retriggers a shortcut. Push-to-talk release is detected by polling the key state every `15 ms` (`PTT_POLL_MS`) while the key is held; this polling is known debt.
+- Why not a low-level hook: v2 first shipped a `WH_KEYBOARD_LL` hook. On machines with keylogger protection (Kaspersky here) it installed but was never called, so no shortcut worked. `RegisterHotKey` is the sanctioned API and is not treated as keylogging. See commit `ce414fd`.
+- Set `LOCALDICTATE_DEBUG_LOG=C:\path\to\log.txt` to log shortcut registration and key events.
 - Shortcuts — all remappable, `""` disables one:
   - `push_to_talk_hotkey` — default `ctrl+space`. Hold to record, release to finalize.
   - `toggle_hotkey` — default `ctrl+shift+space`. Press to start, press again to stop.
@@ -94,14 +96,14 @@ rust/                  # Complete native Rust implementation (25 cargo tests)
     config.rs          # Serde config compatible with localdictate.config.json (v1 -> v2 migration)
     gui.rs             # tao/wry event loop: HUD window, Settings window, tray, hook-event routing
     history.rs         # HistoryStore (atomic JSON persistence, 500-entry cap)
-    hotkey_hook.rs     # WH_KEYBOARD_LL hook, shortcut parsing, PTT/toggle/cancel/change-mode state machine
+    hotkey_hook.rs     # RegisterHotKey shortcuts, PTT release polling, shortcut parsing, PTT/toggle/cancel/change-mode state machine
     moonshine.rs       # Win64 #[repr(C)] bindings & dynamic loader for moonshine.dll
     platform.rs        # Win32 clipboard, 40-byte INPUT SendInput, tray icon, RegisterHotKey (legacy listener)
     state.rs           # Finite state machine
     text.rs            # DictationMode + TranscriptCleaner::clean_for_mode
     bin/               # `localdictate` CLI + `localdictate-tray` (#![windows_subsystem = "windows"])
 tests/                 # Python unit, Win32 ABI, offline Moonshine, live WASAPI capture, and E2E test suites
-docs/                  # Development plan, delegation ledger, learning log, status & verification reports
+docs/                  # DEVELOPER.md, ACCEPTANCE-CHECKLIST.md, design/ brief, internal/ status & history
 localdictate.config.json  # v1-format config with "hotkey": "." (migrates to toggle_hotkey)
 pyproject.toml         # Python packaging (`localdictate` CLI & `localdictate-tray` GUI script)
 dist-rust/             # Staged release (git-ignored): localdictate.exe, localdictate-tray.exe, localdictate.ico, moonshine.dll, onnxruntime.dll
@@ -148,7 +150,7 @@ Once `dist-rust\` contains `localdictate-tray.exe`, `localdictate.exe`, `moonshi
 ### Native App (`dist-rust\localdictate-tray.exe`)
 
 ```powershell
-# Launch tray icon + global keyboard hook + HUD + Settings window
+# Launch tray icon + global shortcuts + HUD + Settings window
 .\dist-rust\localdictate-tray.exe --config localdictate.config.json --run
 ```
 
@@ -259,19 +261,13 @@ The Python cleaner implements only the `code` rule (no trailing period; the firs
 ## Tests & Remaining Operator Verification
 
 - **Python (`pytest tests -v`):** **`99 passed, 0 failed`**, including live WASAPI capture and the offline Moonshine WAV end-to-end checks. Set `LOCALDICTATE_TEST_WAV=path\to\16k_mono.wav` (or place `scratch\test_speech.wav`) to include the offline Moonshine WAV checks; the live microphone tests need a real input device and skip without one.
-- **Rust (`cargo test --manifest-path rust\Cargo.toml`):** **`25 passed, 0 failed`**, plus `cargo clippy --all-targets -- -D warnings` at exit `0`. Covers WASAPI capture + resampling, the keyboard hook state machine (PTT hold/release, repeat suppression, cancel, change mode, shortcut capture), dictation modes, v1 → v2 config migration, history persistence, HUD payload logic, Win64 `INPUT` (`40` B), Moonshine C ABI struct sizes, hotkey/tray/hook lifecycles, and offline Moonshine batch + streaming. Note: `cargo test` briefly opens the default microphone, and installs the keyboard hook, a hotkey, and a tray icon for its lifecycle tests.
+- **Rust (`cargo test --manifest-path rust\Cargo.toml`):** **`31 passed, 0 failed`** (30 unit + 1 single-instance integration test, 2026-12-09), plus `cargo clippy --all-targets -- -D warnings` at exit `0`. Covers WASAPI capture + resampling, the shortcut state machine (PTT hold/release, repeat suppression, cancel, change mode, shortcut capture), dictation modes, v1 → v2 config migration, history persistence, HUD payload logic, Win64 `INPUT` (`40` B), Moonshine C ABI struct sizes, hotkey/tray lifecycles, and offline Moonshine batch + streaming. Note: `cargo test` briefly opens the default microphone, and registers global hotkeys and a tray icon for its lifecycle tests.
 - Full results, static asset checks, and known gaps: [TEST-AND-VERIFICATION-REPORT.md](internal/TEST-AND-VERIFICATION-REPORT.md).
-- **Still needs a person:** automated tests and smoke runs do not exercise the HUD or Settings visually, physical key presses, or cross-window Ctrl+V paste. See "Remaining Operator Actions" in [PROJECT-STATUS.md](internal/PROJECT-STATUS.md).
+- **Still needs a person:** automated tests and smoke runs do not exercise the HUD or Settings visually, physical key presses, or cross-window Ctrl+V paste. Run [ACCEPTANCE-CHECKLIST.md](ACCEPTANCE-CHECKLIST.md) before calling a release ready.
 
 ## Project Documentation
 
-- [PROJECT-STATUS.md](internal/PROJECT-STATUS.md) — v2 status, readiness, remaining operator actions, open issues
-- [TEST-AND-VERIFICATION-REPORT.md](internal/TEST-AND-VERIFICATION-REPORT.md) — v2 automated and live smoke results
-- [LOCALDICTATE-DEVELOPMENT-PLAN.md](internal/LOCALDICTATE-DEVELOPMENT-PLAN.md)
-- [TASK-DECOMPOSITION-REGISTER.md](internal/TASK-DECOMPOSITION-REGISTER.md)
-- [DELEGATION-LEDGER.csv](internal/DELEGATION-LEDGER.csv)
-- [LOCAL-CODER-LEARNING-LOG.md](internal/LOCAL-CODER-LEARNING-LOG.md)
-- [CAPABILITY-EVOLUTION.md](internal/CAPABILITY-EVOLUTION.md)
-- [ORCHESTRATION-STATE.json](internal/ORCHESTRATION-STATE.json)
-
-The plan, register, and orchestration state also record the M12 (v2) deliverables, Wave 1–3 multi-provider threads, and final verification metrics; the legacy M1–M11 ledger, learning log, and capability evolution remain untouched.
+- [ACCEPTANCE-CHECKLIST.md](ACCEPTANCE-CHECKLIST.md): human end-to-end test, the release gate
+- [PROJECT-STATUS.md](internal/PROJECT-STATUS.md): current status, what is and isn't verified, known gaps
+- [TEST-AND-VERIFICATION-REPORT.md](internal/TEST-AND-VERIFICATION-REPORT.md): v2 results as of 2026-12-08 (historical)
+- [LOCALDICTATE-DEVELOPMENT-PLAN.md](internal/LOCALDICTATE-DEVELOPMENT-PLAN.md), [TASK-DECOMPOSITION-REGISTER.md](internal/TASK-DECOMPOSITION-REGISTER.md), [ORCHESTRATION-STATE.json](internal/ORCHESTRATION-STATE.json): historical M1–M12 records
