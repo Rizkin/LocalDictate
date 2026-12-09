@@ -5,23 +5,31 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>LocalDictate HUD</title>
 <style>
+/*LD_FONTS*/
   :root {
-    --font-ui: 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif;
-    --font-mono: 'Cascadia Mono', 'Consolas', monospace;
-    --shell-bg: linear-gradient(180deg, #26262B 0%, #202024 100%);
-    --dock-bg: #18181B;
-    --row-bg: #1B1B1F;
-    --row-hover: #2E2E34;
-    --row-active: #26262C;
-    --keycap-bg: #38383C;
-    --text-primary: #F5F5F7;
-    --text-secondary: #A1A1AA;
-    --text-muted: #7C7C82;
-    --accent-red: #FF453A;
-    --accent-cyan: #32ADE6;
-    --accent-green: #30D158;
-    --card-border: rgba(0, 0, 0, 0.65);
-    --card-rim: rgba(255, 255, 255, 0.12);
+    --font-display: 'Chakra Petch', 'Segoe UI', system-ui, sans-serif;
+    --font-ui: 'Inter', 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif;
+    --font-mono: 'JetBrains Mono', 'Cascadia Mono', Consolas, monospace;
+
+    --bg-void: #07070B;
+    --bg-base: #0C0D13;
+    --bg-panel: #12141D;
+    --bg-raised: #191C27;
+    --line: #2A2E3D;
+    --text: #F4F6FA;
+    --text-2: #A7AFC2;
+    --text-muted: #7E869A;
+    --text-disabled: #474D5C;
+
+    --yellow: #FCEE0A;
+    --cyan: #00F0FF;
+    --red: #FF2A4D;
+    --green: #8CFF5A;
+    --orange: #FF8A3D;
+    --magenta: #FF3CAC;
+
+    --panel: rgba(18, 20, 29, 0.92);
+    --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
   }
 
   * {
@@ -38,151 +46,399 @@
     overflow: hidden;
     user-select: none;
     font-family: var(--font-ui);
-    color: var(--text-primary);
+    color: var(--text);
   }
 
+  /* Standalone preview only: a stand-in for whatever is behind the overlay. */
   body.with-backdrop {
     background:
-      radial-gradient(120% 100% at 50% 0%, #090d2d 0%, #1d2153 42%, #6d5aa3 82%, #8b72b8 100%);
+      repeating-linear-gradient(135deg, rgba(255, 255, 255, 0.12) 0 2px, transparent 2px 24px),
+      linear-gradient(135deg, #3A4756 0%, #151A22 46%, #54403A 100%);
   }
 
-  .hud-root {
-    padding: 10px;
-    display: inline-flex;
-    align-items: flex-start;
-    justify-content: flex-start;
+  button {
+    font: inherit;
+    color: inherit;
+    background: none;
+    border: 0;
+    padding: 0;
+    margin: 0;
   }
 
   .hidden {
     display: none !important;
   }
 
-  /* Shared Dark Glass Shell */
-  .hud-card {
+  /* Chamfered surface: the element paints the fill, ::after paints a 1px frame that follows the cut corners. */
+  .cf {
+    --tr: 8px;
+    --bl: 8px;
+    --edge: var(--line);
     position: relative;
-    background: var(--shell-bg);
-    border: 1px solid var(--card-border);
-    box-shadow:
-      inset 0 0 0 1px var(--card-rim),
-      0 16px 36px rgba(0, 0, 0, 0.52),
-      0 3px 10px rgba(0, 0, 0, 0.34);
-    overflow: hidden;
+    background-color: var(--fill, transparent);
+    clip-path: polygon(0 0, calc(100% - var(--tr)) 0, 100% var(--tr), 100% 100%, var(--bl) 100%, 0 calc(100% - var(--bl)));
   }
 
-  /* Classic Card: 448 x 136 */
-  .classic-card {
-    width: 448px;
-    height: 136px;
-    border-radius: 26px;
-    display: flex;
-    flex-direction: column;
-    justify-content: space-between;
-    transition: border-color 0.18s ease, box-shadow 0.18s ease;
-  }
-
-  .classic-card.state-error {
-    border-color: rgba(255, 69, 58, 0.85);
-    box-shadow:
-      inset 0 0 0 1px rgba(255, 69, 58, 0.45),
-      0 0 0 2px rgba(255, 69, 58, 0.18),
-      0 16px 36px rgba(0, 0, 0, 0.52);
-  }
-
-  .collapse-btn {
+  .cf::after {
+    --tri: max(0px, calc(var(--tr) - 0.59px));
+    --bli: max(0px, calc(var(--bl) - 0.59px));
+    content: "";
     position: absolute;
-    top: 12px;
-    right: 12px;
-    z-index: 5;
-    width: 24px;
-    height: 24px;
-    padding: 0;
-    border: none;
-    border-radius: 999px;
-    background: transparent;
-    color: var(--text-muted);
+    inset: 0;
+    pointer-events: none;
+    background-color: var(--edge);
+    transition: background-color 0.2s var(--ease);
+    clip-path: polygon(evenodd,
+      0 0, calc(100% - var(--tr)) 0, 100% var(--tr), 100% 100%, var(--bl) 100%, 0 calc(100% - var(--bl)),
+      1px 1px,
+      calc(100% - var(--tri) - 1px) 1px,
+      calc(100% - 1px) calc(var(--tri) + 1px),
+      calc(100% - 1px) calc(100% - 1px),
+      calc(var(--bli) + 1px) calc(100% - 1px),
+      1px calc(100% - var(--bli) - 1px));
+  }
+
+  /* L-shaped corner brackets, top-left and bottom-right. */
+  .bracket::before,
+  .bracket::after {
+    content: "";
+    position: absolute;
+    width: 12px;
+    height: 12px;
+    pointer-events: none;
+  }
+
+  .bracket::before {
+    left: 0;
+    top: 0;
+    border-left: 1px solid var(--accent);
+    border-top: 1px solid var(--accent);
+  }
+
+  .bracket::after {
+    right: 0;
+    bottom: 0;
+    border-right: 1px solid var(--accent);
+    border-bottom: 1px solid var(--accent);
+  }
+
+  .hud-root {
+    width: 100%;
+    height: 100%;
     display: flex;
     align-items: center;
     justify-content: center;
+    filter: drop-shadow(0 6px 12px rgba(0, 0, 0, 0.5));
+  }
+
+  .hud-card {
+    --tr: 10px;
+    --bl: 10px;
+    --edge: var(--cyan);
+    flex-shrink: 0;
+    background-color: var(--panel);
+    transition: background-color 0.2s var(--ease);
+  }
+
+  .hud-card.state-error,
+  .hud-card[data-phase="error"] {
+    --edge: var(--red);
+  }
+
+  .hud-head {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+  }
+
+  .hud-dock {
+    display: flex;
+    align-items: center;
+    min-width: 0;
+  }
+
+  /* Mode chip + section titles */
+  .mode-chip {
+    --tr: 6px;
+    --bl: 6px;
+    height: 20px;
+    padding: 0 9px 0 7px;
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    color: var(--text);
+    font: 400 11px/1 var(--font-mono);
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
     cursor: pointer;
-    transition: background-color 0.14s ease, color 0.14s ease, transform 0.12s ease;
+    transition: background-color 0.2s var(--ease), transform 0.12s var(--ease);
   }
 
-  .collapse-btn:hover {
-    background: #303036;
-    color: #F2F2F7;
+  .mode-chip:hover {
+    --edge: var(--cyan);
+    --fill: rgba(0, 240, 255, 0.06);
+    color: var(--text);
   }
 
-  .collapse-btn:active {
-    transform: scale(0.94);
+  .mode-chip:active {
+    transform: translateY(1px);
   }
 
-  .collapse-btn svg {
-    width: 15px;
-    height: 15px;
+  .mode-chip:focus-visible {
+    outline: none;
+    --edge: var(--cyan);
+    box-shadow: inset 0 0 0 1px var(--cyan);
+  }
+
+  .mode-icon-wrap {
+    width: 14px;
+    height: 14px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--text-2);
+    flex-shrink: 0;
+  }
+
+  .mode-chip:hover .mode-icon-wrap {
+    color: var(--text);
+  }
+
+  .mode-icon-wrap svg {
+    width: 14px;
+    height: 14px;
     display: block;
   }
 
-  /* Upper Stage (Waveform / Live Preview / Processing / Error) */
-  .classic-stage {
-    position: relative;
+  .mode-label {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .section-title {
     flex: 1;
-    min-height: 0;
     display: flex;
     align-items: center;
+    gap: 8px;
+    min-width: 0;
+    font: 600 13px/1 var(--font-display);
+    text-transform: uppercase;
+    letter-spacing: 0.1em;
+    color: var(--text);
+  }
+
+  .section-title::before {
+    content: "";
+    width: 6px;
+    height: 6px;
+    background: var(--yellow);
+    flex-shrink: 0;
+  }
+
+  .section-title::after {
+    content: "";
+    flex: 1;
+    height: 1px;
+    background: var(--line);
+  }
+
+  .serial-tag {
+    font: 400 11px/1 var(--font-mono);
+    letter-spacing: 0.08em;
+    color: var(--text-muted);
+  }
+
+  /* Status: dot + text label, both driven by the class the host state puts on #live-dot */
+  .hud-status {
+    margin-left: auto;
+    display: inline-flex;
+    align-items: center;
+    height: 20px;
+  }
+
+  .live-dot {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+  }
+
+  .live-dot::before {
+    content: "";
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--text-muted);
+    flex-shrink: 0;
+  }
+
+  .live-dot::after {
+    margin-right: 2px;
+    font: 400 13px/1 var(--font-mono);
+    text-transform: uppercase;
+    letter-spacing: 0.1em;
+    color: var(--text);
+    white-space: nowrap;
+  }
+
+  .live-dot.recording::before {
+    background: var(--red);
+    box-shadow: 0 0 12px rgba(255, 42, 77, 0.35);
+    animation: ld-pulse 1s ease-in-out infinite;
+  }
+
+  .live-dot.recording::after {
+    content: "Live";
+    animation: ld-glitch-a 120ms steps(2, jump-none) 1;
+  }
+
+  .live-dot.processing::before {
+    background: var(--cyan);
+  }
+
+  .live-dot.error::before {
+    background: var(--red);
+  }
+
+  .live-dot.error::after {
+    content: "Signal lost";
+    animation: ld-glitch-b 120ms steps(2, jump-none) 1;
+  }
+
+  .icon-btn {
+    --tr: 4px;
+    --bl: 4px;
+    width: 20px;
+    height: 20px;
+    display: inline-flex;
+    align-items: center;
     justify-content: center;
-    padding: 6px 20px 0 20px;
+    color: var(--text-muted);
+    cursor: pointer;
+    transition: background-color 0.12s var(--ease), transform 0.12s var(--ease);
+  }
+
+  .icon-btn:hover {
+    --edge: var(--line);
+    --fill: var(--bg-raised);
+    color: var(--text);
+  }
+
+  .icon-btn:active {
+    transform: translateY(1px);
+  }
+
+  .icon-btn:focus-visible {
+    outline: none;
+    --edge: var(--cyan);
+  }
+
+  .icon-btn svg {
+    width: 14px;
+    height: 14px;
+    display: block;
+  }
+
+  /* 1. Classic overlay: 448 x 136 (head / stage / foot) */
+  .classic-card {
+    width: 448px;
+    height: 136px;
+    padding: 9px 10px;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 56px;
+    grid-template-rows: 20px 54px 36px;
+    gap: 4px 10px;
+  }
+
+  .classic-card > .hud-head {
+    grid-column: 1 / -1;
+    grid-row: 1;
+  }
+
+  .classic-card > .classic-stage {
+    grid-column: 1;
+    grid-row: 2;
+  }
+
+  .classic-card > .hud-dock {
+    grid-column: 1;
+    grid-row: 3;
+  }
+
+  .classic-card > .stop-group {
+    grid-column: 2;
+    grid-row: 2 / 4;
+  }
+
+  .classic-stage {
+    --accent: rgba(0, 240, 255, 0.8);
+    position: relative;
+    min-width: 0;
+    background:
+      repeating-linear-gradient(90deg, var(--line) 0 1px, transparent 1px 16px),
+      rgba(7, 7, 11, 0.5);
+    background-size: 100% 5px, 100% 100%;
+    background-position: 0 100%, 0 0;
+    background-repeat: no-repeat;
+  }
+
+  .classic-card[data-phase="error"] .classic-stage {
+    --accent: rgba(255, 42, 77, 0.9);
   }
 
   #classic-wave {
-    width: 408px;
-    height: 64px;
+    position: absolute;
+    left: 8px;
+    top: 0;
+    width: 344px;
+    height: 54px;
     display: block;
   }
 
   .processing-pill {
+    --tr: 5px;
+    --bl: 5px;
+    --edge: rgba(0, 240, 255, 0.55);
+    --fill: var(--bg-base);
     position: absolute;
     left: 50%;
     top: 50%;
     transform: translate(-50%, -50%);
-    padding: 4px 12px;
-    border-radius: 999px;
-    background: rgba(24, 24, 27, 0.94);
-    border: 1px solid rgba(255, 255, 255, 0.12);
-    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.55);
-    font-size: 12px;
-    font-weight: 500;
-    letter-spacing: 0.01em;
-    color: #D9E5F5;
+    height: 20px;
+    padding: 0 10px;
     display: inline-flex;
     align-items: center;
-    gap: 6px;
+    gap: 7px;
+    color: var(--text);
+    font: 400 11px/1 var(--font-mono);
+    text-transform: uppercase;
+    letter-spacing: 0.1em;
+    white-space: nowrap;
     pointer-events: none;
+    animation: ld-glitch-c 120ms steps(2, jump-none) 1;
   }
 
   .processing-pill .proc-dot {
     width: 6px;
     height: 6px;
     border-radius: 50%;
-    background: var(--accent-cyan);
-    box-shadow: 0 0 8px rgba(50, 173, 230, 0.85);
-    animation: pulse-cyan 1.15s ease-in-out infinite;
+    background: var(--cyan);
   }
 
-  /* Live Transcription Preview */
   .live-preview-box {
-    width: 100%;
-    height: 100%;
-    max-height: 68px;
-    padding: 12px 24px 6px 0;
-    /* Account for .classic-stage 20px right padding + 24px extra = 44px clearance from right card edge */
+    position: absolute;
+    inset: 0;
+    padding: 4px 10px;
     overflow-y: auto;
     scrollbar-width: none;
-    font-size: 15.5px;
+    font-size: 15px;
     font-weight: 500;
-    line-height: 1.38;
-    color: var(--text-primary);
-    letter-spacing: -0.006em;
+    line-height: 1.45;
+    color: var(--text);
     word-break: break-word;
+    -webkit-mask-image: linear-gradient(to bottom, transparent 6px, #000 20px);
+    mask-image: linear-gradient(to bottom, transparent 6px, #000 20px);
   }
 
   .live-preview-box::-webkit-scrollbar {
@@ -192,8 +448,8 @@
   .eq-cursor {
     display: inline-flex;
     align-items: center;
-    gap: 2.2px;
-    margin-left: 7px;
+    gap: 2px;
+    margin-left: 6px;
     vertical-align: middle;
     height: 14px;
     transform: translateY(-1px);
@@ -201,9 +457,8 @@
 
   .eq-cursor span {
     display: block;
-    width: 2.2px;
-    border-radius: 999px;
-    background: #F5F5F7;
+    width: 2px;
+    background: var(--cyan);
     animation: eq-bounce 0.85s ease-in-out infinite;
   }
 
@@ -222,28 +477,23 @@
     animation-delay: 0.32s;
   }
 
-  @keyframes eq-bounce {
-    0%, 100% { transform: scaleY(0.45); opacity: 0.78; }
-    50% { transform: scaleY(1.0); opacity: 1; }
-  }
-
-  /* Error Banner inside Classic Stage */
   .error-box {
-    width: 100%;
-    padding: 10px 24px 4px 0;
+    position: absolute;
+    inset: 0;
+    padding: 0 12px;
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: 12px;
   }
 
   .error-icon {
-    width: 24px;
-    height: 24px;
+    width: 26px;
+    height: 26px;
     flex-shrink: 0;
-    border-radius: 999px;
-    background: rgba(255, 69, 58, 0.16);
-    border: 1px solid rgba(255, 69, 58, 0.45);
-    color: var(--accent-red);
+    border-radius: 2px;
+    background: rgba(255, 42, 77, 0.16);
+    box-shadow: inset 0 0 0 1px rgba(255, 42, 77, 0.55);
+    color: var(--red);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -257,130 +507,96 @@
   .error-message {
     font-size: 13px;
     font-weight: 500;
-    line-height: 1.35;
-    color: #FFD6D3;
+    line-height: 1.4;
+    color: var(--text);
     overflow: hidden;
     display: -webkit-box;
     -webkit-line-clamp: 2;
     -webkit-box-orient: vertical;
   }
 
-  /* Bottom Recessed Dock (40px tall, 14px radius) */
-  .hud-dock {
-    height: 40px;
-    margin: 0 10px 10px 10px;
-    padding: 0 10px;
-    border-radius: 14px;
-    background: var(--dock-bg);
-    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.05);
+  /* Record/stop control: the only round element. Timer and key hint hang under it. */
+  .stop-group {
+    position: relative;
     display: flex;
+    flex-direction: column;
     align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    flex-shrink: 0;
-  }
-
-  .mode-pill-btn {
-    height: 28px;
-    padding: 0 8px 0 6px;
-    border: none;
-    border-radius: 9px;
-    background: transparent;
-    color: #A2A2AA;
-    font-family: inherit;
-    font-size: 13.5px;
-    font-weight: 500;
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
+    gap: 2px;
     cursor: pointer;
-    transition: background-color 0.14s ease, color 0.14s ease;
-    min-width: 0;
   }
 
-  .mode-pill-btn:hover {
-    background: rgba(255, 255, 255, 0.06);
-    color: #F2F2F7;
-  }
-
-  .mode-icon-wrap {
-    width: 15px;
-    height: 15px;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    color: #8E8E96;
-    flex-shrink: 0;
-  }
-
-  .mode-pill-btn:hover .mode-icon-wrap {
-    color: #D4D4DC;
-  }
-
-  .mode-icon-wrap svg {
-    width: 15px;
-    height: 15px;
-    display: block;
-  }
-
-  .mode-label {
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-
-  .live-dot {
-    width: 6px;
-    height: 6px;
+  .record-btn {
+    width: 44px;
+    height: 44px;
     border-radius: 50%;
-    flex-shrink: 0;
-    background: var(--accent-green);
+    display: grid;
+    place-items: center;
+    background: var(--red);
+    box-shadow: 0 0 12px rgba(255, 42, 77, 0.35);
+    transition: transform 0.12s var(--ease), filter 0.12s var(--ease), background-color 0.2s var(--ease);
   }
 
-  .live-dot.recording {
-    background: var(--accent-red);
-    box-shadow: 0 0 6px rgba(255, 69, 58, 0.85);
-    animation: pulse-red 1.2s ease-in-out infinite;
+  .record-glyph {
+    width: 12px;
+    height: 12px;
+    border-radius: 1px;
+    background: var(--bg-void);
+    transition: background-color 0.2s var(--ease);
   }
 
-  .live-dot.processing {
-    background: var(--accent-cyan);
-    box-shadow: 0 0 6px rgba(50, 173, 230, 0.85);
-    animation: pulse-cyan 1.1s ease-in-out infinite;
+  .stop-group:hover .record-btn {
+    filter: brightness(1.08);
   }
 
-  .live-dot.error {
-    background: var(--accent-red);
-    box-shadow: 0 0 6px rgba(255, 69, 58, 0.9);
+  .stop-group:active .record-btn {
+    transform: translateY(1px);
+    filter: brightness(0.9);
   }
 
-  .dock-actions {
+  .stop-group:focus-visible {
+    outline: none;
+  }
+
+  .stop-group:focus-visible .record-btn {
+    outline: 2px solid var(--cyan);
+    outline-offset: 2px;
+  }
+
+  .classic-card[data-phase="processing"] .record-btn {
+    background: var(--bg-raised);
+    box-shadow: none;
+  }
+
+  .classic-card[data-phase="processing"] .record-glyph {
+    background: var(--text-disabled);
+  }
+
+  .hud-timer {
+    font: 400 13px/18px var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    color: var(--text);
+  }
+
+  .classic-card[data-phase="error"] .hud-timer {
+    visibility: hidden;
+  }
+
+  .stop-meta {
+    position: absolute;
+    right: 0;
+    top: 68px;
     display: inline-flex;
     align-items: center;
-    gap: 14px;
-    flex-shrink: 0;
+    gap: 8px;
+    white-space: nowrap;
+    font: 400 11px/1 var(--font-mono);
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--text-2);
   }
 
-  .dock-action-btn {
-    border: none;
-    background: transparent;
-    padding: 3px 4px;
-    margin: 0;
-    border-radius: 8px;
-    color: #9A9AA2;
-    font-family: inherit;
-    font-size: 13px;
-    font-weight: 500;
-    display: inline-flex;
-    align-items: center;
-    gap: 7px;
-    cursor: pointer;
-    transition: background-color 0.14s ease, color 0.14s ease;
-  }
-
-  .dock-action-btn:hover {
-    background: rgba(255, 255, 255, 0.05);
-    color: #F2F2F7;
+  .stop-group:hover .stop-meta {
+    color: var(--text);
   }
 
   .keycaps {
@@ -393,92 +609,146 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    height: 24px;
-    min-width: 24px;
-    padding: 0 7px;
-    border-radius: 6px;
-    background: var(--keycap-bg);
-    color: #F2F2F7;
-    font-family: var(--font-ui);
-    font-size: 11.5px;
-    font-weight: 600;
-    line-height: 1;
-    letter-spacing: 0.01em;
-    box-shadow:
-      inset 0 1px 0 rgba(255, 255, 255, 0.10),
-      0 1px 2px rgba(0, 0, 0, 0.45);
+    height: 20px;
+    min-width: 20px;
+    padding: 0 6px;
+    border: 1px solid var(--line);
+    border-bottom: 2px solid var(--yellow);
+    border-radius: 2px;
+    background: var(--bg-raised);
+    color: var(--text);
+    font: 400 11px/1 var(--font-mono);
+    letter-spacing: 0;
+    text-transform: none;
   }
 
-  /* Mode Switcher Overlay: 448 x 236 */
+  /* Live is cyan + red only: key emphasis follows the waveform instead of the brand yellow. */
+  .classic-card[data-phase="recording"] .keycap {
+    border-bottom-color: var(--cyan);
+  }
+
+  .dock-action-btn {
+    --tr: 5px;
+    --bl: 5px;
+    height: 26px;
+    padding: 0 10px;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--text);
+    font: 400 11px/1 var(--font-mono);
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    cursor: pointer;
+    transition: background-color 0.2s var(--ease), transform 0.12s var(--ease);
+  }
+
+  .dock-action-btn:hover {
+    --edge: var(--cyan);
+    --fill: rgba(0, 240, 255, 0.06);
+    color: var(--text);
+  }
+
+  .dock-action-btn:active {
+    transform: translateY(1px);
+  }
+
+  .dock-action-btn:focus-visible {
+    outline: none;
+    --edge: var(--cyan);
+    box-shadow: inset 0 0 0 1px var(--cyan);
+  }
+
+  /* 2. Mode switcher: 448 x 236 */
   .modes-card {
     width: 448px;
     height: 236px;
-    border-radius: 26px;
-    padding: 10px;
+    padding: 9px 10px;
     display: flex;
     flex-direction: column;
-    justify-content: space-between;
+    gap: 6px;
+    --edge: var(--line);
+  }
+
+  .modes-card > .hud-head {
+    height: 20px;
+  }
+
+  .modes-card > .hud-dock {
+    height: 30px;
   }
 
   .modes-list {
+    flex: 1;
     display: flex;
     flex-direction: column;
     gap: 4px;
   }
 
   .mode-row {
-    width: 100%;
-    height: 40px;
-    padding: 0 12px;
-    border: none;
-    border-radius: 12px;
-    background: var(--row-bg);
-    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.03);
-    color: #E8E8EE;
-    font-family: inherit;
-    font-size: 14px;
-    font-weight: 500;
+    --tr: 8px;
+    --bl: 0px;
+    --fill: var(--bg-base);
+    flex: 1;
+    padding: 0 10px 0 14px;
     display: flex;
     align-items: center;
     justify-content: space-between;
+    color: var(--text);
+    font-family: var(--font-ui);
+    font-size: 15px;
+    font-weight: 500;
     cursor: pointer;
-    transition: background-color 0.12s ease, box-shadow 0.12s ease;
+    transition: background-color 0.12s var(--ease);
+  }
+
+  .mode-row::before {
+    content: "";
+    position: absolute;
+    left: 1px;
+    top: 1px;
+    bottom: 1px;
+    width: 3px;
+    background: var(--yellow);
+    opacity: 0;
+    transition: opacity 0.12s var(--ease);
   }
 
   .mode-row:hover,
   .mode-row.focused {
-    background: var(--row-hover);
+    --edge: var(--cyan);
+    --fill: var(--bg-raised);
   }
 
   .mode-row.active {
-    background: var(--row-active);
-    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+    --fill: var(--bg-raised);
   }
 
-  .mode-row.active.focused,
-  .mode-row.active:hover {
-    background: var(--row-hover);
+  .mode-row.active::before {
+    opacity: 1;
   }
 
   .mode-row-left {
     display: inline-flex;
     align-items: center;
     gap: 11px;
+    min-width: 0;
   }
 
   .mode-row-icon {
     width: 16px;
     height: 16px;
-    color: #8E8E96;
+    color: var(--text-muted);
     display: inline-flex;
     align-items: center;
     justify-content: center;
+    flex-shrink: 0;
   }
 
-  .mode-row.active .mode-row-icon,
   .mode-row:hover .mode-row-icon,
-  .mode-row.focused .mode-row-icon {
-    color: #D4D4DC;
+  .mode-row.focused .mode-row-icon,
+  .mode-row.active .mode-row-icon {
+    color: var(--text);
   }
 
   .mode-row-icon svg {
@@ -491,28 +761,37 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    min-width: 24px;
-    height: 24px;
+    gap: 5px;
+    min-width: 20px;
+    height: 20px;
+    flex-shrink: 0;
   }
 
   .check-icon {
-    width: 15px;
-    height: 15px;
-    color: #F5F5F7;
+    width: 14px;
+    height: 14px;
   }
 
-  .modes-dock {
-    margin: 4px 0 0 0;
+  .mode-tag {
+    font: 400 11px/1 var(--font-mono);
+    letter-spacing: 0.08em;
+  }
+
+  .mode-row.active .mode-row-right {
+    height: 22px;
+    padding: 0 8px;
+    background: var(--yellow);
+    color: var(--bg-void);
+    clip-path: polygon(0 0, calc(100% - 5px) 0, 100% 5px, 100% 100%, 0 100%);
   }
 
   .brand-mark {
     width: 18px;
     height: 18px;
-    color: #7E7E86;
+    color: var(--text-muted);
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    margin-left: 2px;
   }
 
   .brand-mark svg {
@@ -522,55 +801,51 @@
   }
 
   .hint-bar {
+    margin-left: auto;
     display: inline-flex;
     align-items: center;
-    gap: 8px;
-    color: #9A9AA2;
-    font-size: 12.5px;
-    font-weight: 500;
+    gap: 14px;
   }
 
   .hint-group {
     display: inline-flex;
     align-items: center;
-    gap: 5px;
-    border: none;
+    gap: 6px;
+    border: 0;
     background: transparent;
-    color: inherit;
-    font: inherit;
-    padding: 2px 3px;
-    border-radius: 6px;
+    color: var(--text-2);
+    font: 400 11px/1 var(--font-mono);
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
     cursor: pointer;
   }
 
-  .hint-group:hover {
-    color: #F2F2F7;
-    background: rgba(255, 255, 255, 0.05);
+  button.hint-group {
+    height: 24px;
+    transition: color 0.12s var(--ease);
   }
 
-  /* Mini Pill Variant: 132 x 38 */
+  button.hint-group:hover {
+    color: var(--text);
+  }
+
+  button.hint-group:focus-visible {
+    outline: 2px solid var(--cyan);
+    outline-offset: 2px;
+  }
+
+  /* 3. Mini pill: 132 x 38 */
   .mini-card {
+    --tr: 7px;
+    --bl: 7px;
     width: 132px;
     height: 38px;
-    border-radius: 19px;
-    padding: 0 10px 0 11px;
+    padding: 0 6px 0 10px;
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 6px;
     cursor: pointer;
-    transition: transform 0.12s ease, background-color 0.14s ease;
-  }
-
-  .mini-card:hover {
-    background: linear-gradient(180deg, #2A2A30 0%, #232328 100%);
-  }
-
-  .mini-card.state-error {
-    border-color: rgba(255, 69, 58, 0.85);
-    box-shadow:
-      inset 0 0 0 1px rgba(255, 69, 58, 0.45),
-      0 10px 26px rgba(0, 0, 0, 0.50);
   }
 
   .mini-dot {
@@ -578,20 +853,20 @@
     height: 7px;
     border-radius: 50%;
     flex-shrink: 0;
-    background: var(--accent-red);
-    box-shadow: 0 0 8px rgba(255, 69, 58, 0.85);
-    animation: pulse-red 1.2s ease-in-out infinite;
+    background: var(--red);
+    box-shadow: 0 0 12px rgba(255, 42, 77, 0.35);
+    animation: ld-pulse 1s ease-in-out infinite;
   }
 
   .mini-dot.processing {
-    background: var(--accent-cyan);
-    box-shadow: 0 0 8px rgba(50, 173, 230, 0.90);
-    animation: pulse-cyan 1.05s ease-in-out infinite;
+    background: var(--cyan);
+    box-shadow: none;
+    animation: none;
   }
 
   .mini-dot.error {
-    background: var(--accent-red);
-    box-shadow: 0 0 8px rgba(255, 69, 58, 0.95);
+    background: var(--red);
+    box-shadow: none;
     animation: none;
   }
 
@@ -605,23 +880,23 @@
   .mini-expand-btn {
     width: 20px;
     height: 20px;
-    padding: 0;
-    border: none;
-    border-radius: 999px;
-    background: transparent;
-    color: #7C7C82;
     display: inline-flex;
     align-items: center;
     justify-content: center;
+    color: var(--text-muted);
     cursor: pointer;
     flex-shrink: 0;
-    transition: color 0.14s ease, background-color 0.14s ease;
+    transition: color 0.12s var(--ease), background-color 0.12s var(--ease);
   }
 
-  .mini-card:hover .mini-expand-btn,
   .mini-expand-btn:hover {
-    color: #F2F2F7;
-    background: rgba(255, 255, 255, 0.08);
+    color: var(--text);
+    background: var(--bg-raised);
+  }
+
+  .mini-expand-btn:focus-visible {
+    outline: 2px solid var(--cyan);
+    outline-offset: 1px;
   }
 
   .mini-expand-btn svg {
@@ -630,14 +905,50 @@
     display: block;
   }
 
-  @keyframes pulse-red {
+  @keyframes ld-pulse {
     0%, 100% { opacity: 1; transform: scale(1); }
-    50% { opacity: 0.55; transform: scale(0.86); }
+    50% { opacity: 0.5; transform: scale(0.8); }
   }
 
-  @keyframes pulse-cyan {
-    0%, 100% { opacity: 1; transform: scale(1); }
-    50% { opacity: 0.50; transform: scale(0.85); }
+  @keyframes eq-bounce {
+    0%, 100% { transform: scaleY(0.45); opacity: 0.78; }
+    50% { transform: scaleY(1.0); opacity: 1; }
+  }
+
+  /* One-shot glitch on the overlay labels, replayed on every state change. */
+  @keyframes ld-glitch-a {
+    0% { transform: translateX(-2px); text-shadow: 2px 0 var(--magenta), -2px 0 var(--cyan); opacity: 0.6; }
+    50% { transform: translateX(2px); text-shadow: -2px 0 var(--magenta), 2px 0 var(--cyan); }
+    100% { transform: none; text-shadow: none; }
+  }
+
+  @keyframes ld-glitch-b {
+    0% { transform: translateX(2px); text-shadow: -2px 0 var(--magenta), 2px 0 var(--cyan); opacity: 0.6; }
+    50% { transform: translateX(-2px); text-shadow: 2px 0 var(--magenta), -2px 0 var(--cyan); }
+    100% { transform: none; text-shadow: none; }
+  }
+
+  @keyframes ld-glitch-c {
+    0% { transform: translate(-52%, -50%); opacity: 0.6; }
+    50% { transform: translate(-48%, -50%); }
+    100% { transform: translate(-50%, -50%); }
+  }
+
+  @media (prefers-contrast: more) {
+    :root {
+      --line: #4A5168;
+      --text-2: #C3CADA;
+      --text-muted: #9AA3B8;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation: none !important;
+      transition: none !important;
+    }
   }
 </style>
 </head>
@@ -645,22 +956,33 @@
 <div class="hud-root">
 
   <!-- 1. Classic Floating HUD Card (448 x 136) -->
-  <div id="classic-card" class="hud-card classic-card">
-    <button id="collapse-btn" class="collapse-btn" type="button" title="Switch to Mini HUD">
-      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-        <polyline points="6.5 2.5 6.5 6.5 2.5 6.5"></polyline>
-        <line x1="2.2" y1="2.2" x2="6.4" y2="6.4"></line>
-        <polyline points="9.5 13.5 9.5 9.5 13.5 9.5"></polyline>
-        <line x1="13.8" y1="13.8" x2="9.6" y2="9.6"></line>
-      </svg>
-    </button>
+  <div id="classic-card" class="hud-card cf classic-card" data-phase="recording">
+    <div class="hud-head">
+      <button id="mode-pill-btn" class="mode-chip cf" type="button" title="Change mode">
+        <span id="mode-pill-icon" class="mode-icon-wrap"></span>
+        <span id="mode-pill-label" class="mode-label">Voice to text</span>
+      </button>
 
-    <div class="classic-stage">
-      <canvas id="classic-wave"></canvas>
+      <div class="hud-status">
+        <span id="live-dot" class="live-dot recording"></span>
+      </div>
 
-      <div id="processing-pill" class="processing-pill hidden">
-        <span class="proc-dot"></span>
-        <span>Transcribing...</span>
+      <button id="collapse-btn" class="icon-btn cf" type="button" aria-label="Switch to Mini HUD" title="Switch to Mini HUD">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <polyline points="6.5 2.5 6.5 6.5 2.5 6.5"></polyline>
+          <line x1="2.2" y1="2.2" x2="6.4" y2="6.4"></line>
+          <polyline points="9.5 13.5 9.5 9.5 13.5 9.5"></polyline>
+          <line x1="13.8" y1="13.8" x2="9.6" y2="9.6"></line>
+        </svg>
+      </button>
+    </div>
+
+    <div class="classic-stage bracket">
+      <canvas id="classic-wave" aria-hidden="true"></canvas>
+
+      <div id="processing-pill" class="processing-pill cf hidden">
+        <span class="proc-dot" aria-hidden="true"></span>
+        <span>Transcribing</span>
       </div>
 
       <div id="live-preview-box" class="live-preview-box hidden">
@@ -668,7 +990,7 @@
       </div>
 
       <div id="error-box" class="error-box hidden">
-        <div class="error-icon">
+        <div class="error-icon" aria-hidden="true">
           <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
             <circle cx="8" cy="8" r="6.2"></circle>
             <line x1="8" y1="5" x2="8" y2="8.6"></line>
@@ -680,28 +1002,29 @@
     </div>
 
     <div class="hud-dock">
-      <button id="mode-pill-btn" class="mode-pill-btn" type="button" title="Change mode">
-        <span id="mode-pill-icon" class="mode-icon-wrap"></span>
-        <span id="mode-pill-label" class="mode-label">Voice to text</span>
-        <span id="live-dot" class="live-dot recording"></span>
+      <button id="cancel-btn" class="dock-action-btn cf" type="button">
+        <span id="cancel-btn-label">Cancel</span>
+        <span id="cancel-keycaps" class="keycaps"></span>
       </button>
-
-      <div class="dock-actions">
-        <button id="stop-btn" class="dock-action-btn" type="button">
-          <span id="stop-btn-label">Release</span>
-          <span id="stop-keycaps" class="keycaps"></span>
-        </button>
-
-        <button id="cancel-btn" class="dock-action-btn" type="button">
-          <span id="cancel-btn-label">Cancel</span>
-          <span id="cancel-keycaps" class="keycaps"></span>
-        </button>
-      </div>
     </div>
+
+    <button id="stop-btn" class="stop-group" type="button">
+      <span class="record-btn" aria-hidden="true"><span class="record-glyph"></span></span>
+      <span id="hud-timer" class="hud-timer" aria-hidden="true">00:00.0</span>
+      <span class="stop-meta">
+        <span id="stop-btn-label">Release</span>
+        <span id="stop-keycaps" class="keycaps"></span>
+      </span>
+    </button>
   </div>
 
   <!-- 2. Mode Switcher Overlay Card (448 x 236) -->
-  <div id="modes-card" class="hud-card modes-card hidden">
+  <div id="modes-card" class="hud-card cf modes-card hidden">
+    <div class="hud-head">
+      <div class="section-title">Select mode</div>
+      <span class="serial-tag" aria-hidden="true">01&ndash;04</span>
+    </div>
+
     <div id="modes-list" class="modes-list"></div>
 
     <div class="hud-dock modes-dock">
@@ -712,9 +1035,12 @@
       </div>
 
       <div class="hint-bar">
-        <span class="keycaps">
-          <span class="keycap">&uarr;</span>
-          <span class="keycap">&darr;</span>
+        <span class="hint-group">
+          <span>Move</span>
+          <span class="keycaps" aria-hidden="true">
+            <span class="keycap">&uarr;</span>
+            <span class="keycap">&darr;</span>
+          </span>
         </span>
         <button id="modes-select-btn" class="hint-group" type="button">
           <span>Select</span>
@@ -729,11 +1055,11 @@
   </div>
 
   <!-- 3. Mini Pill Variant (132 x 38) -->
-  <div id="mini-card" class="hud-card mini-card hidden" title="Expand Classic HUD">
+  <div id="mini-card" class="hud-card cf mini-card hidden" title="Expand Classic HUD">
     <span id="mini-dot" class="mini-dot"></span>
-    <canvas id="mini-wave"></canvas>
-    <button id="mini-expand-btn" class="mini-expand-btn" type="button" title="Expand Classic HUD">
-      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+    <canvas id="mini-wave" aria-hidden="true"></canvas>
+    <button id="mini-expand-btn" class="mini-expand-btn" type="button" aria-label="Expand Classic HUD" title="Expand Classic HUD">
+      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <polyline points="10.5 2.5 13.5 2.5 13.5 5.5"></polyline>
         <line x1="9.2" y1="6.8" x2="13.4" y2="2.6"></line>
         <polyline points="5.5 13.5 2.5 13.5 2.5 10.5"></polyline>
@@ -748,10 +1074,19 @@
 (function () {
   'use strict';
 
-  var BAR_COUNT_CLASSIC = 60;
+  var BAR_COUNT_CLASSIC = 48;
   var BAR_COUNT_MINI = 14;
+  var CLASSIC_WAVE_W = 344;
+  var CLASSIC_WAVE_H = 54;
+  var MINI_WAVE_W = 64;
+  var MINI_WAVE_H = 22;
   var HOST_PRESENT = Boolean(window.ipc && typeof window.ipc.postMessage === 'function');
   var SVG_NS = document.querySelector('svg').namespaceURI;
+
+  var reduceMotion = false;
+  try {
+    reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  } catch (_) {}
 
   function escapeHtml(str) {
     return String(str == null ? '' : str)
@@ -809,7 +1144,6 @@
       rect.setAttribute('y', '2.5');
       rect.setAttribute('width', '11');
       rect.setAttribute('height', '11');
-      rect.setAttribute('rx', '2.6');
       rect.setAttribute('stroke-dasharray', '2.4 2.1');
       svg.appendChild(rect);
       return svg;
@@ -896,6 +1230,17 @@
   var currentMini = new Float32Array(BAR_COUNT_MINI);
   var targetMini = new Float32Array(BAR_COUNT_MINI);
 
+  // Recording timer (display only). The host sends no clock, so time is counted locally
+  // while the overlay is live and reset whenever a new take starts.
+  var timerArmed = !HOST_PRESENT;
+  var timerSeen = { phase: state.phase, switcher: state.mode_switcher_open };
+  var timerLive = false;
+  var timerAccumMs = 0;
+  var timerSegStart = 0;
+  var timerLastUpdate = 0;
+  var timerText = '';
+  var procStartMs = 0;
+
   var els = {
     classicCard: document.getElementById('classic-card'),
     modesCard: document.getElementById('modes-card'),
@@ -915,6 +1260,7 @@
     stopBtn: document.getElementById('stop-btn'),
     stopBtnLabel: document.getElementById('stop-btn-label'),
     stopKeycaps: document.getElementById('stop-keycaps'),
+    hudTimer: document.getElementById('hud-timer'),
     cancelBtn: document.getElementById('cancel-btn'),
     cancelBtnLabel: document.getElementById('cancel-btn-label'),
     cancelKeycaps: document.getElementById('cancel-keycaps'),
@@ -936,6 +1282,7 @@
     if (!payload || !payload.cmd) {
       return;
     }
+    timerArmed = true;
     if (payload.cmd === 'set_window_style') {
       state.window_style = payload.style === 'mini' ? 'mini' : 'classic';
       state.mode_switcher_open = false;
@@ -1067,6 +1414,51 @@
     return MODES[0];
   }
 
+  function formatTimer(ms) {
+    var total = Math.max(0, ms);
+    var min = Math.floor(total / 60000);
+    var sec = Math.floor((total % 60000) / 1000);
+    var tenth = Math.floor((total % 1000) / 100);
+    return (min < 10 ? '0' : '') + min + ':' + (sec < 10 ? '0' : '') + sec + '.' + tenth;
+  }
+
+  function renderTimer(nowMs) {
+    var text = formatTimer(timerAccumMs + (timerLive ? Math.max(0, nowMs - timerSegStart) : 0));
+    if (text !== timerText) {
+      timerText = text;
+      els.hudTimer.textContent = text;
+    }
+  }
+
+  // `seen` is the state as of the previous render, so a phase change can be told apart
+  // from a levels-only refresh.
+  function syncTimer(seen, nowMs) {
+    var live = (state.phase || 'recording') === 'recording' && !state.mode_switcher_open;
+    if (!live) {
+      if (timerLive) {
+        timerAccumMs += Math.max(0, nowMs - timerSegStart);
+        timerLive = false;
+      }
+      renderTimer(nowMs);
+      return;
+    }
+    if (!timerLive) {
+      // Closing the switcher resumes the same take; anything else starts a new one.
+      if (!(seen.phase === 'recording' && seen.switcher)) {
+        timerAccumMs = 0;
+      }
+      timerSegStart = nowMs;
+      timerLive = true;
+    } else if (nowMs - timerLastUpdate > 1200) {
+      // The host only pushes updates while the overlay is on screen, so a long gap
+      // while "live" means it went away and came back for a new take.
+      timerAccumMs = 0;
+      timerSegStart = nowMs;
+    }
+    timerLastUpdate = nowMs;
+    renderTimer(nowMs);
+  }
+
   function renderModesList() {
     while (els.modesList.firstChild) {
       els.modesList.removeChild(els.modesList.firstChild);
@@ -1074,7 +1466,7 @@
     MODES.forEach(function (mode, index) {
       var row = document.createElement('button');
       row.type = 'button';
-      row.className = 'mode-row';
+      row.className = 'mode-row cf';
       if (mode.id === state.active_mode) {
         row.classList.add('active');
       }
@@ -1099,6 +1491,10 @@
       right.className = 'mode-row-right';
       if (mode.id === state.active_mode) {
         right.appendChild(createCheckSvg());
+        var tag = document.createElement('span');
+        tag.className = 'mode-tag';
+        tag.textContent = 'ACTIVE';
+        right.appendChild(tag);
       } else {
         var badge = document.createElement('span');
         badge.className = 'keycap';
@@ -1134,6 +1530,15 @@
   }
 
   function renderAll() {
+    if (timerArmed) {
+      syncTimer(timerSeen, performance.now());
+    }
+    if ((state.phase || 'recording') === 'processing' && timerSeen.phase !== 'processing') {
+      procStartMs = performance.now();
+    }
+    timerSeen.phase = state.phase || 'recording';
+    timerSeen.switcher = Boolean(state.mode_switcher_open);
+
     var switcherOpen = Boolean(state.mode_switcher_open);
     var isMini = state.window_style === 'mini' && !switcherOpen;
     var isClassic = !switcherOpen && !isMini;
@@ -1155,6 +1560,7 @@
 
     if (isMini) {
       els.miniCard.classList.toggle('state-error', isError);
+      els.miniCard.dataset.phase = phase;
       els.miniDot.className = 'mini-dot';
       if (isProcessing) {
         els.miniDot.classList.add('processing');
@@ -1166,6 +1572,7 @@
 
     // Classic card updates
     els.classicCard.classList.toggle('state-error', isError);
+    els.classicCard.dataset.phase = phase;
 
     els.classicWave.classList.toggle('hidden', showPreview || isError);
     els.processingPill.classList.toggle('hidden', !isProcessing);
@@ -1228,102 +1635,112 @@
     return ctx;
   }
 
-  function drawRoundedBar(ctx, x, cy, w, h, color) {
-    var r = Math.min(w * 0.5, h * 0.5);
-    var y = cy - h * 0.5;
-    ctx.fillStyle = color;
-    ctx.beginPath();
-    ctx.roundRect(x, y, w, h, r);
-    ctx.fill();
+  function barColor(intensity) {
+    var t = Math.max(0, Math.min(1, intensity));
+    return 'rgba(0, 240, 255, ' + (0.3 + 0.7 * t).toFixed(3) + ')';
   }
 
-  function mixColor(t, isProcessing, shimmerPhase) {
-    var clamped = Math.max(0, Math.min(1, t));
-    if (isProcessing) {
-      var wave = 0.5 + 0.5 * Math.sin(shimmerPhase);
-      var r = Math.round(126 + 90 * wave);
-      var g = Math.round(145 + 88 * wave);
-      var b = Math.round(175 + 75 * wave);
-      return 'rgb(' + r + ',' + g + ',' + b + ')';
+  function drawBar(ctx, pitch, barW, cy, index, height, color) {
+    ctx.fillStyle = color;
+    ctx.fillRect(Math.round(index * pitch + (pitch - barW) / 2), Math.round(cy - height / 2), barW, Math.max(2, Math.round(height)));
+  }
+
+  // Processing: one dim line with a 2px highlight sweeping left to right.
+  function drawSweep(ctx, cssW, cssH, nowMs, alpha) {
+    var y = Math.round(cssH / 2) - 1;
+    ctx.fillStyle = 'rgba(0, 240, 255, ' + (0.28 * alpha).toFixed(3) + ')';
+    ctx.fillRect(0, y, cssW, 2);
+    if (reduceMotion) {
+      return;
     }
-    // #6C6C72 (108,108,114) -> #F2F2F7 (242,242,247)
-    var cr = Math.round(108 + (242 - 108) * clamped);
-    var cg = Math.round(108 + (242 - 108) * clamped);
-    var cb = Math.round(114 + (247 - 114) * clamped);
-    return 'rgb(' + cr + ',' + cg + ',' + cb + ')';
+    var span = Math.min(96, cssW * 0.4);
+    var head = ((nowMs % 1100) / 1100) * (cssW + span) - span;
+    var grad = ctx.createLinearGradient(head - span, 0, head, 0);
+    grad.addColorStop(0, 'rgba(0, 240, 255, 0)');
+    grad.addColorStop(1, 'rgba(0, 240, 255, ' + alpha.toFixed(3) + ')');
+    ctx.fillStyle = grad;
+    ctx.fillRect(head - span, y, span, 2);
+  }
+
+  // Reduced motion: a plain level meter instead of moving bars.
+  function drawMeter(ctx, cssW, cssH, levels) {
+    var sum = 0;
+    for (var i = 0; i < levels.length; i++) {
+      sum += levels[i];
+    }
+    var level = Math.min(1, (sum / Math.max(1, levels.length)) * 2.4);
+    var y = Math.round(cssH / 2) - 1;
+    ctx.fillStyle = 'rgba(0, 240, 255, 0.22)';
+    ctx.fillRect(0, y, cssW, 2);
+    ctx.fillStyle = '#00F0FF';
+    ctx.fillRect(0, y, Math.round(cssW * level), 2);
   }
 
   function renderClassicWave(nowMs) {
-    var cssW = 408;
-    var cssH = 64;
-    var ctx = prepareCanvas(els.classicWave, cssW, cssH);
-    var barW = 2.5;
-    var gap = 3.5;
-    var count = BAR_COUNT_CLASSIC;
-    var totalW = count * barW + (count - 1) * gap;
-    var startX = (cssW - totalW) * 0.5;
-    var cy = cssH * 0.5;
-    var maxH = 54;
-    var isProcessing = state.phase === 'processing';
+    var ctx = prepareCanvas(els.classicWave, CLASSIC_WAVE_W, CLASSIC_WAVE_H);
+    var pitch = CLASSIC_WAVE_W / BAR_COUNT_CLASSIC;
+    var cy = CLASSIC_WAVE_H / 2;
 
-    for (var i = 0; i < count; i++) {
-      var tVal = targetClassic[i];
-      if (isProcessing) {
-        var wave = 0.16 + 0.14 * Math.sin(nowMs * 0.006 - i * 0.24);
-        tVal = Math.max(tVal * 0.25, wave);
+    if (state.phase === 'processing') {
+      // Bars fall onto the line once, then only the sweep moves.
+      var collapse = reduceMotion ? 1 : Math.max(0, Math.min(1, (nowMs - procStartMs) / 200));
+      if (collapse < 1) {
+        for (var c = 0; c < BAR_COUNT_CLASSIC; c++) {
+          currentClassic[c] += (0 - currentClassic[c]) * 0.3;
+          drawBar(ctx, pitch, 3, cy, c, currentClassic[c] * 40 * (1 - collapse), barColor(currentClassic[c]));
+        }
       }
+      drawSweep(ctx, CLASSIC_WAVE_W, CLASSIC_WAVE_H, nowMs, collapse);
+      return;
+    }
+
+    if (reduceMotion) {
+      drawMeter(ctx, CLASSIC_WAVE_W, CLASSIC_WAVE_H, targetClassic);
+      return;
+    }
+
+    var maxH = 42;
+    for (var i = 0; i < BAR_COUNT_CLASSIC; i++) {
+      var tVal = targetClassic[i];
       var rate = tVal > currentClassic[i] ? 0.34 : 0.16;
       currentClassic[i] += (tVal - currentClassic[i]) * rate;
 
-      var hann = 0.5 * (1 - Math.cos((2 * Math.PI * i) / (count - 1)));
+      var hann = 0.5 * (1 - Math.cos((2 * Math.PI * i) / (BAR_COUNT_CLASSIC - 1)));
       var envelope = 0.10 + 0.90 * hann;
-      if (isProcessing) {
-        var distFromCenter = Math.abs(i - (count - 1) * 0.5) / 11;
-        envelope *= Math.min(1, 0.28 + 0.72 * Math.min(1, distFromCenter));
-      }
       var amp = currentClassic[i] * envelope;
-      var h = barW + amp * (maxH - barW);
-      if (amp < 0.018 && !isProcessing) {
-        h = barW;
-      }
+      var h = amp < 0.02 ? 2 : 2 + amp * (maxH - 2);
 
-      var intensity = Math.min(1, amp * 1.45);
-      var color = mixColor(intensity, isProcessing, nowMs * 0.0055 - i * 0.22);
-      drawRoundedBar(ctx, startX + i * (barW + gap), cy, barW, h, color);
+      drawBar(ctx, pitch, 3, cy, i, h, barColor(amp * 1.45));
     }
   }
 
   function renderMiniWave(nowMs) {
-    var cssW = 64;
-    var cssH = 22;
-    var ctx = prepareCanvas(els.miniWave, cssW, cssH);
-    var barW = 2.2;
-    var gap = 2.4;
-    var count = BAR_COUNT_MINI;
-    var totalW = count * barW + (count - 1) * gap;
-    var startX = (cssW - totalW) * 0.5;
-    var cy = cssH * 0.5;
-    var maxH = 18;
-    var isProcessing = state.phase === 'processing';
+    var ctx = prepareCanvas(els.miniWave, MINI_WAVE_W, MINI_WAVE_H);
+    var pitch = MINI_WAVE_W / BAR_COUNT_MINI;
+    var cy = MINI_WAVE_H / 2;
 
-    for (var i = 0; i < count; i++) {
+    if (state.phase === 'processing') {
+      drawSweep(ctx, MINI_WAVE_W, MINI_WAVE_H, nowMs, 1);
+      return;
+    }
+
+    if (reduceMotion) {
+      drawMeter(ctx, MINI_WAVE_W, MINI_WAVE_H, targetMini);
+      return;
+    }
+
+    var maxH = 18;
+    for (var i = 0; i < BAR_COUNT_MINI; i++) {
       var tVal = targetMini[i];
-      if (isProcessing) {
-        tVal = 0.22 + 0.18 * Math.sin(nowMs * 0.007 - i * 0.45);
-      }
       var rate = tVal > currentMini[i] ? 0.36 : 0.18;
       currentMini[i] += (tVal - currentMini[i]) * rate;
 
-      var hann = 0.5 * (1 - Math.cos((2 * Math.PI * i) / (count - 1)));
+      var hann = 0.5 * (1 - Math.cos((2 * Math.PI * i) / (BAR_COUNT_MINI - 1)));
       var envelope = 0.18 + 0.82 * hann;
       var amp = currentMini[i] * envelope;
-      var h = barW + amp * (maxH - barW);
-      if (amp < 0.02 && !isProcessing) {
-        h = barW;
-      }
-      var intensity = Math.min(1, amp * 1.4);
-      var color = mixColor(intensity, isProcessing, nowMs * 0.006 - i * 0.4);
-      drawRoundedBar(ctx, startX + i * (barW + gap), cy, barW, h, color);
+      var h = amp < 0.02 ? 2 : 2 + amp * (maxH - 2);
+
+      drawBar(ctx, pitch, 2, cy, i, h, barColor(amp * 1.4));
     }
   }
 
@@ -1341,7 +1758,16 @@
     return arr;
   }
 
+  // ~30fps cap; nothing is drawn while the overlay is hidden.
+  var lastFrameMs = 0;
+
   function tick(nowMs) {
+    window.requestAnimationFrame(tick);
+    if (document.hidden || nowMs - lastFrameMs < 33) {
+      return;
+    }
+    lastFrameMs = nowMs;
+
     if (demoMode && state.phase === 'recording' && !state.mode_switcher_open) {
       if (demoView === 'waiting') {
         applyLevels(new Array(BAR_COUNT_CLASSIC).fill(0));
@@ -1350,14 +1776,17 @@
       }
     }
 
-    if (!els.classicCard.classList.contains('hidden') && !els.classicWave.classList.contains('hidden')) {
-      renderClassicWave(nowMs);
+    if (!els.classicCard.classList.contains('hidden')) {
+      if (timerLive) {
+        renderTimer(nowMs);
+      }
+      if (!els.classicWave.classList.contains('hidden')) {
+        renderClassicWave(nowMs);
+      }
     }
     if (!els.miniCard.classList.contains('hidden')) {
       renderMiniWave(nowMs);
     }
-
-    window.requestAnimationFrame(tick);
   }
 
   // Public Host API
@@ -1366,6 +1795,7 @@
       return;
     }
     demoMode = false;
+    timerArmed = true;
     var prevOpen = state.mode_switcher_open;
     Object.keys(next).forEach(function (k) {
       if (next[k] !== undefined) {
