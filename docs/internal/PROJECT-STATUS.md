@@ -1,7 +1,8 @@
 # LocalDictate Project Status
 
 - **Last updated:** 2026-12-09
-- **Release:** v2.0.1 (fixes v2.0.0 idling at about 40% CPU). Native Rust app, one-click installer on GitHub Releases.
+- **Project:** **CLOSED** on 2026-12-09 by the operator. No active work. Reopen by updating this line.
+- **Release:** v2.0.2 (latest). v2.0.1 fixed v2.0.0 idling at about 40% CPU and upgrades leaving the old copy running; v2.0.2 embeds the app icon so the taskbar and Start Menu show it. Built and published by CI with a clean-runner install check.
 - **Status:** **ACCEPTED** (v2.0.0, 2026-12-09). The operator ran every item in [ACCEPTANCE-CHECKLIST.md](../ACCEPTANCE-CHECKLIST.md) on the installed release and all passed. This includes Mode Switcher keyboard input and paste into three apps.
 - **Superseded:** the `99.0%` weighted readiness in `ORCHESTRATION-STATE.json` and the earlier "READY FOR OPERATOR ACCEPTANCE" status. They were self-scored and were set while the `WH_KEYBOARD_LL` hook was dead on the real machine.
 
@@ -15,7 +16,7 @@
 
 ## Not verified
 
-- Install on a physical clean PC. CI installs on a fresh GitHub Windows runner and transcribes with the bundled model, which is the closest proxy.
+- Install on a physical clean PC. CI installs on a fresh GitHub Windows runner and transcribes with the bundled model on every push and release (passing for v2.0.2).
 - Antivirus on other machines. Kaspersky was running during acceptance and did not block the installed app, but this machine may still have old dev exclusions.
 - Paste into elevated (admin) windows and over RDP.
 
