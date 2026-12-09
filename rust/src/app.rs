@@ -726,6 +726,15 @@ fn find_default_config() -> Option<PathBuf> {
     if cwd_cfg.is_file() {
         return Some(cwd_cfg);
     }
+    // Installed copies save settings here (see gui::default_fallback_config_path).
+    if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
+        let p = PathBuf::from(local_app)
+            .join("LocalDictate")
+            .join("localdictate.config.json");
+        if p.is_file() {
+            return Some(p);
+        }
+    }
     None
 }
 

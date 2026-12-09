@@ -20,3 +20,7 @@ scratch/
 .env
 .env.*
 *.log
+
+# Installer staging and output
+installer/stage/
+installer/output/

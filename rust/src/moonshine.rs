@@ -170,6 +170,15 @@ pub fn resolve_moonshine_model_dir(explicit: Option<&str>) -> PathBuf {
             return PathBuf::from(env_dir);
         }
     }
+    // Installer layout: <install dir>\models\small-streaming-en
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let bundled = dir.join("models").join("small-streaming-en");
+            if bundled.is_dir() {
+                return bundled;
+            }
+        }
+    }
     if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
         let cached = PathBuf::from(local_app)
             .join("moonshine_voice")
