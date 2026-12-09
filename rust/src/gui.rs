@@ -477,11 +477,13 @@ fn sync_hud(
             }
         }
         if !layout.hud_visible {
+            let _ = hud_webview.set_visible(true);
             show_hud_noactivate(hud_window);
             layout.hud_visible = true;
         }
     } else if layout.hud_visible {
         hide_hud(hud_window);
+        let _ = hud_webview.set_visible(false);
         layout.hud_visible = false;
         layout.last_hud_json.clear();
     }
@@ -637,6 +639,9 @@ pub fn run_gui_app(
     let hud_webview = WebViewBuilder::new_with_web_context(&mut web_context)
         .with_transparent(true)
         .with_focused(false)
+        // Hidden WebViews keep rendering unless the controller itself is hidden;
+        // see sync_hud. Without this the idle app burned ~40% of a core.
+        .with_visible(false)
         .with_html(with_fonts(HUD_HTML))
         .with_ipc_handler(move |req: Request<String>| {
             let _ = hud_proxy.send_event(GuiUserEvent::IpcHud(req.body().clone()));
@@ -658,6 +663,7 @@ pub fn run_gui_app(
 
     let settings_proxy = proxy.clone();
     let settings_webview = WebViewBuilder::new_with_web_context(&mut web_context)
+        .with_visible(!start_minimized)
         .with_html(with_fonts(SETTINGS_HTML))
         .with_ipc_handler(move |req: Request<String>| {
             let _ = settings_proxy.send_event(GuiUserEvent::IpcSettings(req.body().clone()));
@@ -802,10 +808,12 @@ pub fn run_gui_app(
                     }
                 }
                 settings_window.set_visible(false);
+                let _ = settings_webview.set_visible(false);
                 push_settings_state(&settings_webview, &app);
             }
 
             Event::UserEvent(GuiUserEvent::ShowSettings) => {
+                let _ = settings_webview.set_visible(true);
                 show_settings_window(&settings_window);
                 push_settings_state(&settings_webview, &app);
             }

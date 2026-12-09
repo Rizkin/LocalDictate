@@ -1,0 +1,17 @@
+{
+  "version": "2.0.1",
+  "date": "2026-12-09",
+  "machine": "development laptop, Windows 11 Home, Kaspersky running",
+  "wav": "moonshine_voice/assets/beckett.wav (16 kHz mono PCM16, 9.96 s)",
+  "benchmark_command": "localdictate.exe --benchmark-wav beckett.wav",
+  "benchmark_runs": [
+    {"rust_load_ms": 553.77, "rust_warm_batch_ms": 733.71, "rust_stream_finish_ms": 5.42, "rust_idle_rss_mb": 8.6, "rust_peak_rss_mb": 293.18},
+    {"rust_load_ms": 451.81, "rust_warm_batch_ms": 762.21, "rust_stream_finish_ms": 4.81, "rust_idle_rss_mb": 8.59, "rust_peak_rss_mb": 293.06},
+    {"rust_load_ms": 441.98, "rust_warm_batch_ms": 730.1, "rust_stream_finish_ms": 2.71, "rust_idle_rss_mb": 8.59, "rust_peak_rss_mb": 293.14}
+  ],
+  "idle_method": "localdictate-tray.exe --run with start_minimized, own LOCALAPPDATA (so WebView2 gets its own browser process), 15 s settle, then CPU time and private bytes summed over the app and all child processes across 20 s",
+  "idle": {
+    "v2.0.0": {"processes": 8, "cpu_pct_of_one_core": 40.16, "private_mb": 432.1},
+    "v2.0.1": {"processes": 8, "cpu_pct_of_one_core": 1.56, "private_mb": 182.3, "working_set_mb": 406.0}
+  }
+}

@@ -5,8 +5,8 @@
 # (or the .venv moonshine_voice package), and the Moonshine small-streaming-en
 # model (downloaded once by the Python package into %LOCALAPPDATA%\moonshine_voice).
 #
-# Usage:  powershell -ExecutionPolicy Bypass -File scripts\build_installer.ps1 [-Version 2.0.0]
-param([string]$Version = "2.0.0")
+# Usage:  powershell -ExecutionPolicy Bypass -File scripts\build_installer.ps1 [-Version 2.0.1]
+param([string]$Version = "2.0.1")
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 $stage = Join-Path $root "installer\stage"
@@ -26,7 +26,8 @@ $model = Find-First @($env:LOCALDICTATE_MOONSHINE_MODEL_DIR,
 $crt = Get-ChildItem "${env:ProgramFiles(x86)}\Microsoft Visual Studio\*\*\VC\Redist\MSVC\*\x64\Microsoft.VC14*.CRT", "$env:ProgramFiles\Microsoft Visual Studio\*\*\VC\Redist\MSVC\*\x64\Microsoft.VC14*.CRT" -Directory -ErrorAction SilentlyContinue |
     Sort-Object FullName -Descending | Select-Object -First 1
 $iscc = Find-First @("$env:LOCALAPPDATA\Programs\Inno Setup 7\ISCC.exe", "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe",
-    "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:ProgramFiles\Inno Setup 7\ISCC.exe")
+    "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "${env:ProgramFiles(x86)}\Inno Setup 7\ISCC.exe",
+    "$env:ProgramFiles\Inno Setup 7\ISCC.exe", "$env:ProgramFiles\Inno Setup 6\ISCC.exe")
 foreach ($pair in @(@("moonshine.dll", $moonshineDll), @("onnxruntime.dll", $onnxDll), @("Moonshine model", $model), @("VC++ redist", $crt), @("ISCC.exe", $iscc))) {
     if (-not $pair[1]) { throw "Missing: $($pair[0])" }
 }

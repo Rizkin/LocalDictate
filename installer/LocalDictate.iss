@@ -4,7 +4,7 @@
 ; %LOCALAPPDATA%\LocalDictate and survive upgrades and uninstall.
 
 #ifndef AppVersion
-  #define AppVersion "2.0.0"
+  #define AppVersion "2.0.1"
 #endif
 
 [Setup]
@@ -80,4 +80,14 @@ begin
               mbConfirmation, MB_YESNO) = IDYES then
       ShellExec('open', 'https://developer.microsoft.com/microsoft-edge/webview2/', '', '', SW_SHOWNORMAL, ewNoWait, Code);
   end;
+end;
+
+// Upgrades: stop the running app first. CloseApplications alone does not
+// close a tray-only app, and the old process keeps running the old code.
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  RC: Integer;
+begin
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM localdictate-tray.exe', '', SW_HIDE, ewWaitUntilTerminated, RC);
+  Result := '';
 end;
