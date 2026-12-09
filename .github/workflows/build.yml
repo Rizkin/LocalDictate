@@ -46,10 +46,7 @@ jobs:
 
       - name: Fetch Moonshine DLLs and model
         shell: pwsh
-        run: |
-          python -m venv .venv
-          .\.venv\Scripts\python.exe -m pip install --quiet "moonshine-voice==$env:MOONSHINE_VOICE_VERSION"
-          .\.venv\Scripts\python.exe -m moonshine_voice.download --language en --model-arch 4
+        run: ./scripts/fetch_moonshine.ps1 -MoonshineVersion $env:MOONSHINE_VOICE_VERSION
 
       - name: Install Inno Setup
         run: choco install innosetup --no-progress -y
@@ -62,20 +59,7 @@ jobs:
 
       - name: Clean-machine install smoke test
         shell: pwsh
-        run: |
-          $p = Start-Process installer/output/LocalDictate-Setup.exe -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/TASKS=""' -Wait -PassThru
-          if ($p.ExitCode -ne 0) { throw "installer exit $($p.ExitCode)" }
-          $exe = "$env:LOCALAPPDATA\Programs\LocalDictate\localdictate-tray.exe"
-          if (-not (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\LocalDictate.lnk")) { throw "no Start Menu shortcut" }
-          # Hide the Python model cache so only the bundled model can be used.
-          Rename-Item "$env:LOCALAPPDATA\moonshine_voice" moonshine_voice.hidden
-          $wav = (Resolve-Path .venv\Lib\site-packages\moonshine_voice\assets\beckett.wav).Path
-          $text = (& $exe --transcribe-wav $wav | Out-String).Trim()
-          Rename-Item "$env:LOCALAPPDATA\moonshine_voice.hidden" moonshine_voice
-          Write-Host "Transcript: $text"
-          if ($text -notmatch 'Fail better') { throw "unexpected transcript" }
-          $u = Start-Process "$env:LOCALAPPDATA\Programs\LocalDictate\unins000.exe" -ArgumentList '/VERYSILENT' -Wait -PassThru
-          if ($u.ExitCode -ne 0) { throw "uninstaller exit $($u.ExitCode)" }
+        run: ./scripts/smoke_install.ps1
 
       - uses: actions/upload-artifact@v4
         with:
