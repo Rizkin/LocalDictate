@@ -1285,6 +1285,9 @@
 
   function sendIpc(payload) {
     if (HOST_PRESENT) {
+      if (payload.cmd === 'select_mode' || payload.cmd === 'close_mode_switcher') {
+        payload.picker_session = state.picker_session;
+      }
       try {
         window.ipc.postMessage(JSON.stringify(payload));
       } catch (_) {}
@@ -1819,6 +1822,7 @@
     demoMode = false;
     timerArmed = true;
     var prevOpen = state.mode_switcher_open;
+    var prevSession = state.picker_session;
     Object.keys(next).forEach(function (k) {
       if (next[k] !== undefined) {
         state[k] = next[k];
@@ -1827,7 +1831,7 @@
     if (Array.isArray(next.levels)) {
       applyLevels(next.levels);
     }
-    if (!prevOpen && state.mode_switcher_open) {
+    if (state.mode_switcher_open && (!prevOpen || prevSession !== state.picker_session)) {
       syncFocusedIndexToActive();
     }
     renderAll();
@@ -1876,8 +1880,8 @@
 
   // Shared by DOM key events (demo/browser) and the native hook: the HUD never
   // takes focus, so the host forwards picker keys via window.pickerKey().
-  function pickerKey(key) {
-    if (!state.mode_switcher_open) {
+  function pickerKey(key, session) {
+    if (!state.mode_switcher_open || (HOST_PRESENT && session !== state.picker_session)) {
       return false;
     }
     if (key === 'down') {
@@ -1906,7 +1910,7 @@
   window.addEventListener('keydown', function (ev) {
     var map = { ArrowDown: 'down', ArrowUp: 'up', Enter: 'enter', Escape: 'escape' };
     var key = map[ev.key] || ev.key;
-    if (pickerKey(key)) {
+    if (!HOST_PRESENT && pickerKey(key)) {
       ev.preventDefault();
     }
   });

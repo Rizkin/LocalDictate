@@ -140,6 +140,8 @@ struct IpcMessage {
     #[serde(default)]
     mode: Option<String>,
     #[serde(default)]
+    picker_session: Option<u32>,
+    #[serde(default)]
     field: Option<String>,
     #[serde(default)]
     id: Option<String>,
@@ -151,11 +153,29 @@ struct IpcMessage {
 
 struct HudLayoutState {
     mode_switcher_open: bool,
+    picker_session: u32,
     preview_until: Option<Instant>,
     error_until: Option<Instant>,
     last_hud_size: (i32, i32),
     hud_visible: bool,
     last_hud_json: String,
+}
+
+impl HudLayoutState {
+    fn set_picker_open(&mut self, open: bool) {
+        if open && !self.mode_switcher_open {
+            self.picker_session = self.picker_session.wrapping_add(1);
+        }
+        self.mode_switcher_open = open;
+    }
+
+    fn active_picker(&self) -> Option<u32> {
+        self.mode_switcher_open.then_some(self.picker_session)
+    }
+
+    fn accepts_picker_action(&self, session: Option<u32>) -> bool {
+        session.is_some() && self.active_picker() == session
+    }
 }
 
 fn default_webview_data_dir() -> PathBuf {
@@ -523,6 +543,7 @@ fn build_hud_payload(
         "phase": phase,
         "window_style": effective_style,
         "mode_switcher_open": layout.mode_switcher_open,
+        "picker_session": layout.active_picker(),
         "active_mode": cfg.active_mode,
         "locked_modes": locked_modes(EngineKind::from_id(&cfg.engine)),
         "partial_text": partial,
@@ -545,7 +566,7 @@ fn sync_hud(
 ) {
     let (should_show, (logical_w, logical_h), payload) = build_hud_payload(app, layout);
     if let Some(hook) = app.kb_hook() {
-        hook.set_picker_open(layout.mode_switcher_open);
+        hook.set_picker_open(layout.active_picker());
     }
 
     if should_show {
@@ -879,6 +900,7 @@ pub fn run_gui_app(
 
     let mut layout = HudLayoutState {
         mode_switcher_open: false,
+        picker_session: 0,
         preview_until: None,
         error_until: None,
         last_hud_size: (CLASSIC_W as i32, CLASSIC_H as i32),
@@ -995,7 +1017,7 @@ pub fn run_gui_app(
                     }
                     layout.error_until = None;
                     layout.preview_until = None;
-                    layout.mode_switcher_open = false;
+                    layout.set_picker_open(false);
                     if let Err(err) = app.start_recording(true) {
                         app.set_last_error(Some(err));
                         layout.error_until = Some(Instant::now() + Duration::from_secs(3));
@@ -1014,7 +1036,7 @@ pub fn run_gui_app(
                     layout.error_until = None;
                     layout.preview_until = None;
                     if is_conversation_mode(&app) || app.conversation_active() {
-                        layout.mode_switcher_open = false;
+                        layout.set_picker_open(false);
                         if app.conversation_active() {
                             app.conversation.stop();
                         } else if app.state() != AppState::Idle {
@@ -1046,7 +1068,7 @@ pub fn run_gui_app(
                     }
                     match app.state() {
                         AppState::Idle => {
-                            layout.mode_switcher_open = false;
+                            layout.set_picker_open(false);
                             if let Err(err) = app.start_recording(false) {
                                 app.set_last_error(Some(err));
                                 layout.error_until = Some(Instant::now() + Duration::from_secs(3));
@@ -1065,22 +1087,22 @@ pub fn run_gui_app(
                 HookEvent::CancelTriggered => {
                     layout.error_until = None;
                     layout.preview_until = None;
-                    layout.mode_switcher_open = false;
+                    layout.set_picker_open(false);
                     app.clear_last_error();
                     app.cancel_recording();
                     sync_hud(&hud_window, &hud_webview, &app, &mut layout);
                     push_settings_state(&settings_webview, &app);
                 }
-                HookEvent::Picker(key) => {
-                    if layout.mode_switcher_open {
-                        let _ = hud_webview.evaluate_script(&format!("window.pickerKey('{}');", key.js_name()));
+                HookEvent::Picker { session, key } => {
+                    if layout.accepts_picker_action(Some(session)) {
+                        let _ = hud_webview.evaluate_script(&format!("window.pickerKey('{}', {session});", key.js_name()));
                     }
                 }
                 HookEvent::ChangeModeTriggered => {
                     if app.conversation_active() {
                         return;
                     }
-                    layout.mode_switcher_open = !layout.mode_switcher_open;
+                    layout.set_picker_open(!layout.mode_switcher_open);
                     sync_hud(&hud_window, &hud_webview, &app, &mut layout);
                 }
             },
@@ -1115,18 +1137,18 @@ pub fn run_gui_app(
                             push_settings_state(&settings_webview, &app);
                         }
                         "open_mode_switcher" => {
-                            layout.mode_switcher_open = true;
+                            layout.set_picker_open(true);
                             sync_hud(&hud_window, &hud_webview, &app, &mut layout);
                         }
-                        "close_mode_switcher" => {
-                            layout.mode_switcher_open = false;
+                        "close_mode_switcher" if layout.accepts_picker_action(msg.picker_session) => {
+                            layout.set_picker_open(false);
                             sync_hud(&hud_window, &hud_webview, &app, &mut layout);
                         }
-                        "select_mode" => {
+                        "select_mode" if layout.accepts_picker_action(msg.picker_session) => {
+                            layout.set_picker_open(false);
                             if let Some(mode) = msg.mode.filter(|_| !app.conversation_active()) {
                                 select_mode(&app, &mode);
                             }
-                            layout.mode_switcher_open = false;
                             sync_hud(&hud_window, &hud_webview, &app, &mut layout);
                             push_settings_state(&settings_webview, &app);
                         }
@@ -1144,7 +1166,7 @@ pub fn run_gui_app(
                         "cancel_recording" | "dismiss_error" => {
                             layout.error_until = None;
                             layout.preview_until = None;
-                            layout.mode_switcher_open = false;
+                            layout.set_picker_open(false);
                             app.clear_last_error();
                             app.cancel_recording();
                             sync_hud(&hud_window, &hud_webview, &app, &mut layout);
@@ -1183,12 +1205,14 @@ pub fn run_gui_app(
                         }
                         "preview_hud" => {
                             layout.error_until = None;
-                            layout.mode_switcher_open = false;
+                            layout.set_picker_open(false);
                             layout.preview_until = Some(Instant::now() + Duration::from_secs(4));
                             sync_hud(&hud_window, &hud_webview, &app, &mut layout);
                         }
                         "begin_shortcut_capture" => {
                             if let Some(field) = msg.field {
+                                layout.set_picker_open(false);
+                                sync_hud(&hud_window, &hud_webview, &app, &mut layout);
                                 app.set_capturing_shortcut_field(Some(field));
                                 if let Some(hook) = app.kb_hook() {
                                     hook.begin_shortcut_capture();
@@ -1454,6 +1478,7 @@ mod tests {
         let app = LocalDictateApp::new(DictateConfig::default()).unwrap();
         let mut layout = HudLayoutState {
             mode_switcher_open: false,
+            picker_session: 0,
             preview_until: None,
             error_until: None,
             last_hud_size: (CLASSIC_W as i32, CLASSIC_H as i32),
@@ -1470,7 +1495,7 @@ mod tests {
         assert_eq!(dims_prev, (CLASSIC_W, CLASSIC_H));
         assert_eq!(payload_prev["phase"], "recording");
 
-        layout.mode_switcher_open = true;
+        layout.set_picker_open(true);
         let (show_modes, dims_modes, payload_modes) = build_hud_payload(&app, &layout);
         assert!(show_modes);
         assert_eq!(dims_modes, (MODES_W, MODES_H));
