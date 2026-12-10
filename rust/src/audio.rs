@@ -1392,6 +1392,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "opens the live microphone; run manually (Kaspersky may block it)"]
     fn wasapi_mic_capture_no_hang() {
         let devices = list_input_devices();
         println!("WASAPI input devices ({}):", devices.len());

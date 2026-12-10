@@ -69,6 +69,7 @@ pub struct SourcePipe {
     queue: Arc<BoundedAudioQueue>,
     scratch: Vec<f32>,
     resampled: Vec<f32>,
+    anchored: bool,
 }
 
 impl SourcePipe {
@@ -80,6 +81,7 @@ impl SourcePipe {
             queue,
             scratch: Vec::with_capacity(BLOCK_SAMPLES * 2),
             resampled: Vec::new(),
+            anchored: false,
         }
     }
 
@@ -98,12 +100,19 @@ impl SourcePipe {
             return;
         }
         let in_ms = samples_to_ms(incoming.len() as u64);
+        // Anchor the sample clock to the first callback's capture time (device-open
+        // latency would otherwise look like a gap on every callback).
+        if !self.anchored {
+            self.clock = SourceClock::new(wall_now_ms.saturating_sub(in_ms));
+            self.anchored = true;
+        }
         // Callbacks paused (e.g. loopback silence) with a partial block pending:
         // close the partial at its own sample-clock end before the gap.
         if !self.scratch.is_empty() {
             let pending_end = self.clock.expected_ms() + samples_to_ms(self.scratch.len() as u64);
             if wall_now_ms.saturating_sub(in_ms) > pending_end + super::clock::RESYNC_THRESHOLD_MS {
                 self.flush_partial(pending_end);
+                self.clock.force_resync();
             }
         }
         self.scratch.extend_from_slice(&incoming);
@@ -391,6 +400,26 @@ mod tests {
             n += 1;
         }
         assert!((9..=10).contains(&n), "got {n} blocks");
+    }
+
+    #[test]
+    fn sixty_seconds_of_10ms_callbacks_is_exactly_600_blocks() {
+        // Regression: first callback arrives 300 ms after session start (device open
+        // latency). Used to emit one 160-sample block per callback (~10x blocks).
+        let (mut p, q) = pipe(48_000);
+        let mut wall = 300u64;
+        for _ in 0..6000 {
+            wall += 10;
+            p.feed_interleaved(&vec![0.1f32; 480 * 2], 2, wall);
+        }
+        p.flush();
+        let blocks: Vec<AudioBlock> = std::iter::from_fn(|| q.pop()).collect();
+        assert_eq!(blocks.len(), 600, "got {}", blocks.len());
+        assert!(blocks.iter().all(|b| b.samples.len() == BLOCK_SAMPLES));
+        assert_eq!(blocks[0].session_ms, 300);
+        for w in blocks.windows(2) {
+            assert_eq!(w[1].session_ms, w[0].session_ms + 100);
+        }
     }
 
     #[test]

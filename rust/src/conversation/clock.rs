@@ -34,11 +34,17 @@ pub fn samples_to_ms(samples: u64) -> u64 {
 pub struct SourceClock {
     origin_ms: u64,
     samples: u64,
+    resync_next: bool,
 }
 
 impl SourceClock {
     pub fn new(origin_ms: u64) -> Self {
-        Self { origin_ms, samples: 0 }
+        Self { origin_ms, samples: 0, resync_next: false }
+    }
+
+    /// Next stamp re-anchors to wall time (after a pause was detected and closed out).
+    pub fn force_resync(&mut self) {
+        self.resync_next = true;
     }
 
     /// Session ms at which the next sample would start by the sample clock.
@@ -51,7 +57,8 @@ impl SourceClock {
     pub fn stamp(&mut self, samples_16k: usize, wall_now_ms: u64) -> u64 {
         let dur = samples_to_ms(samples_16k as u64);
         let expected_end = self.expected_ms() + dur;
-        if wall_now_ms > expected_end + RESYNC_THRESHOLD_MS {
+        if self.resync_next || wall_now_ms > expected_end + RESYNC_THRESHOLD_MS {
+            self.resync_next = false;
             self.origin_ms = wall_now_ms.saturating_sub(dur);
             self.samples = 0;
         }
