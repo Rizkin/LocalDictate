@@ -15,7 +15,10 @@ use crate::audio::{
     WindowsMicRecorder,
 };
 use crate::config::{load_config, save_config, DictateConfig};
-use crate::conversation::{ConversationController, CpalProvider};
+use crate::conversation::backend::DictationResidency;
+use crate::conversation::backend_inproc::{InProcBackend, InProcConfig};
+use crate::conversation::controller::{new_session_id, PipelineDeps};
+use crate::conversation::{store, CaptureConfig, ConversationController, CpalProvider};
 use crate::history::HistoryStore;
 use crate::hotkey_hook::{KeyboardHookManager, ShortcutConfig};
 use crate::moonshine::MoonshineTranscriber;
@@ -176,6 +179,30 @@ impl LocalDictateApp {
     /// True while Conversation Mode owns the audio devices.
     pub fn conversation_active(&self) -> bool {
         self.conversation_active.load(Ordering::SeqCst)
+    }
+
+    /// Start Conversation Mode: capture + in-process Moonshine backend + segment store.
+    pub fn start_conversation(&self) -> Result<(), String> {
+        if !self.transcriber.is_model_ready() {
+            return Err("Speech model not found. Install the model first.".to_string());
+        }
+        let backend = InProcBackend::moonshine(
+            self.transcriber.model_path.clone(),
+            self.transcriber.model_arch,
+            InProcConfig::default(),
+        );
+        let residency: Arc<dyn DictationResidency + Send + Sync> = self.transcriber.clone();
+        self.conversation.start_session(
+            CaptureConfig::default(),
+            PipelineDeps {
+                backend: Box::new(backend),
+                residency,
+                store_root: store::default_root(),
+                fallback_root: std::env::temp_dir().join("LocalDictate").join("conversations"),
+                segment_ms: store::SEGMENT_MS,
+                session_id: new_session_id(),
+            },
+        )
     }
 
     pub fn set_conversation_active(&self, active: bool) {
@@ -708,6 +735,8 @@ impl LocalDictateApp {
             self.cleanup_stream_worker();
             self.recover_to_idle("Recording stopped during shutdown");
         }
+        self.conversation.stop();
+        self.conversation.wait_finished(Duration::from_secs(40));
         self.transcriber.close();
     }
 

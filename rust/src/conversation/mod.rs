@@ -6,6 +6,9 @@ pub mod backend_inproc;
 pub mod capture;
 pub mod clock;
 pub mod controller;
+pub mod export;
+pub mod merge;
+pub mod store;
 #[cfg(test)]
 mod gates;
 pub mod queue;

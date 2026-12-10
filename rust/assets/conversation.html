@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>LocalDictate Conversation</title>
+<style>
+/*LD_FONTS*/
+  :root {
+    --bg-void: #07070B; --bg-base: #0C0D13; --bg-panel: #12141D; --bg-raised: #191C27;
+    --line: #2A2E3D; --text: #F4F6FA; --text-2: #A7AFC2; --text-muted: #7E869A;
+    --yellow: #FCEE0A; --cyan: #00F0FF; --red: #FF2A4D; --green: #8CFF5A; --orange: #FF8A3D;
+    --font-display: 'Chakra Petch', 'Segoe UI', system-ui, sans-serif;
+    --font-ui: 'Inter', 'Segoe UI', system-ui, sans-serif;
+    --font-mono: 'JetBrains Mono', 'Consolas', monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; width: 100%; height: 100%; background: var(--bg-void); color: var(--text);
+    font-family: var(--font-ui); font-size: 14px; overflow: hidden; }
+  body { display: flex; flex-direction: column; }
+  header { display: flex; align-items: center; gap: 18px; padding: 10px 16px; background: var(--bg-panel);
+    border-bottom: 1px solid var(--line); flex: none; }
+  .rec { display: flex; align-items: center; gap: 8px; font-family: var(--font-display); letter-spacing: .06em; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--text-muted); }
+  .dot.recording { background: var(--red); animation: pulse 1.2s ease-in-out infinite; }
+  .dot.paused, .dot.loading, .dot.stopping { background: var(--orange); }
+  .dot.done { background: var(--green); }
+  .dot.failed { background: var(--red); }
+  @keyframes pulse { 50% { opacity: .35; } }
+  .stat { display: flex; flex-direction: column; line-height: 1.15; }
+  .stat small { color: var(--text-muted); font-size: 10px; text-transform: uppercase; letter-spacing: .08em; }
+  .stat b { font-family: var(--font-mono); font-weight: 400; font-size: 15px; }
+  .spacer { flex: 1; }
+  #banner { display: none; padding: 8px 16px; background: #3a1d12; color: #ffd2b8;
+    border-bottom: 1px solid var(--orange); font-size: 13px; flex: none; }
+  #banner.err { background: #3a121c; color: #ffc2cc; border-color: var(--red); }
+  #banner div + div { margin-top: 3px; }
+  main { flex: 1; display: flex; min-height: 0; }
+  #transcript { flex: 1; overflow-y: auto; padding: 14px 18px; min-width: 0; }
+  .line { display: flex; gap: 10px; padding: 3px 0; line-height: 1.45; }
+  .line .t { font-family: var(--font-mono); color: var(--text-muted); flex: none; }
+  .line .w { flex: none; width: 56px; font-weight: 600; }
+  .line.me .w { color: var(--cyan); }
+  .line.others .w { color: var(--yellow); }
+  .line.partial { opacity: .55; font-style: italic; }
+  .empty { color: var(--text-muted); margin-top: 30px; text-align: center; }
+  aside { width: 260px; flex: none; background: var(--bg-panel); border-left: 1px solid var(--line);
+    padding: 16px; display: flex; flex-direction: column; gap: 10px; }
+  aside h3 { margin: 8px 0 0; font-size: 11px; color: var(--text-muted); text-transform: uppercase; letter-spacing: .08em; }
+  button { font: inherit; color: var(--text); background: var(--bg-raised); border: 1px solid var(--line);
+    padding: 9px 12px; border-radius: 4px; cursor: pointer; text-align: left; }
+  button:hover:not(:disabled) { border-color: var(--cyan); }
+  button:disabled { opacity: .4; cursor: default; }
+  button.primary { background: var(--yellow); color: var(--bg-void); border-color: var(--yellow); font-weight: 600; text-align: center; }
+  button.stop { background: var(--red); border-color: var(--red); text-align: center; font-weight: 600; }
+  .row { display: flex; gap: 8px; }
+  .row button { flex: 1; text-align: center; }
+  footer { display: flex; align-items: center; gap: 12px; padding: 10px 16px; background: var(--bg-panel);
+    border-top: 1px solid var(--line); flex: none; }
+  #toast { color: var(--text-2); font-size: 12px; min-height: 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+  #toast.bad { color: var(--red); }
+</style>
+</head>
+<body>
+<header>
+  <div class="rec"><span id="dot" class="dot"></span><span id="status">IDLE</span></div>
+  <div class="stat"><small>Total</small><b id="total">00:00</b></div>
+  <div class="stat"><small>Segment <span id="segno">1</span></small><b id="seg">00:00 / 10:00</b></div>
+  <div class="stat"><small>Saved</small><b id="saved">0</b></div>
+  <div class="spacer"></div>
+</header>
+<div id="banner"></div>
+<main>
+  <div id="transcript"><div class="empty">Waiting for speech…</div></div>
+  <aside>
+    <h3>AI context</h3>
+    <button id="copy" type="button">Copy Context (Current Segment)</button>
+    <h3>Merge &amp; Export</h3>
+    <div class="row">
+      <button class="exp" data-f="txt" type="button" disabled>TXT</button>
+      <button class="exp" data-f="md" type="button" disabled>MD</button>
+      <button class="exp" data-f="json" type="button" disabled>JSON</button>
+    </div>
+    <button id="folder" type="button">Open output folder</button>
+  </aside>
+</main>
+<footer>
+  <div id="toast"></div>
+  <button id="stop" class="stop" type="button">Stop &amp; Save</button>
+</footer>
+<script>
+(function () {
+  function send(o) { window.ipc.postMessage(JSON.stringify(o)); }
+  function $(id) { return document.getElementById(id); }
+  function clock(ms) {
+    var s = Math.floor(ms / 1000), h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), x = s % 60;
+    function p(n) { return (n < 10 ? '0' : '') + n; }
+    return (h ? p(h) + ':' : '') + p(m) + ':' + p(x);
+  }
+  var LABEL = { idle: 'IDLE', loading: 'LOADING MODEL', recording: 'REC', paused: 'PAUSED',
+                stopping: 'SAVING', done: 'SAVED', failed: 'FAILED' };
+  var tr = $('transcript'), shown = 0, lastKey = '';
+
+  function row(cls, t, who, text) {
+    var d = document.createElement('div');
+    d.className = 'line ' + cls;
+    var a = document.createElement('span'); a.className = 't'; a.textContent = t;
+    var b = document.createElement('span'); b.className = 'w'; b.textContent = who;
+    var c = document.createElement('span'); c.textContent = text;
+    d.appendChild(a); d.appendChild(b); d.appendChild(c);
+    return d;
+  }
+
+  window.convUpdate = function (s) {
+    $('dot').className = 'dot ' + s.phase;
+    $('status').textContent = LABEL[s.phase] || s.phase.toUpperCase();
+    $('total').textContent = clock(s.elapsed_ms);
+    $('segno').textContent = s.seg_index + 1;
+    $('seg').textContent = clock(Math.min(s.seg_elapsed_ms, s.seg_total_ms)) + ' / ' + clock(s.seg_total_ms);
+    $('saved').textContent = s.saved;
+
+    var msgs = [], isErr = false;
+    if (s.error) { msgs.push(s.error); isErr = true; }
+    if (s.disk_error) { msgs.push(s.disk_error); isErr = true; }
+    (s.warnings || []).forEach(function (w) { msgs.push(w); });
+    if (s.recycling) msgs.push('Refreshing speech model…');
+    var bn = $('banner');
+    bn.style.display = msgs.length ? 'block' : 'none';
+    bn.className = isErr ? 'err' : '';
+    bn.replaceChildren.apply(bn, msgs.map(function (m) { var d = document.createElement('div'); d.textContent = m; return d; }));
+
+    // Rebuild only when something visible changed.
+    var key = s.total_lines + '|' + (s.partial_me || '') + '|' + (s.partial_others || '');
+    if (key !== lastKey) {
+      lastKey = key;
+      var atBottom = tr.scrollHeight - tr.scrollTop - tr.clientHeight < 40;
+      var frag = document.createDocumentFragment();
+      (s.lines || []).forEach(function (l) {
+        frag.appendChild(row(l.src, clock(l.start_ms), l.src === 'me' ? 'Me' : 'Others', l.text));
+      });
+      if (s.partial_me) frag.appendChild(row('me partial', '', 'Me', s.partial_me));
+      if (s.partial_others) frag.appendChild(row('others partial', '', 'Others', s.partial_others));
+      if (!frag.childNodes.length) {
+        var e = document.createElement('div'); e.className = 'empty'; e.textContent = 'Waiting for speech…';
+        frag.appendChild(e);
+      }
+      tr.replaceChildren(frag);
+      if (atBottom) tr.scrollTop = tr.scrollHeight;
+    }
+
+    var done = s.phase === 'done';
+    document.querySelectorAll('.exp').forEach(function (b) { b.disabled = !done; });
+    $('stop').disabled = !(s.phase === 'recording' || s.phase === 'paused' || s.phase === 'loading');
+    $('stop').textContent = s.phase === 'stopping' ? 'Saving…' : 'Stop & Save';
+    $('folder').disabled = !s.session_dir;
+  };
+
+  var toastTimer = 0;
+  window.convToast = function (msg, ok) {
+    var t = $('toast');
+    t.textContent = msg; t.className = ok ? '' : 'bad';
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { t.textContent = ''; }, 6000);
+  };
+
+  $('stop').addEventListener('click', function () { send({ cmd: 'stop' }); });
+  $('copy').addEventListener('click', function () { send({ cmd: 'copy_context' }); });
+  $('folder').addEventListener('click', function () { send({ cmd: 'open_folder' }); });
+  document.querySelectorAll('.exp').forEach(function (b) {
+    b.addEventListener('click', function () { send({ cmd: 'export', format: b.getAttribute('data-f') }); });
+  });
+  send({ cmd: 'ready' });
+})();
+</script>
+</body>
+</html>

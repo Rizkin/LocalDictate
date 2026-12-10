@@ -29,11 +29,12 @@ use crate::history::HistoryEntry;
 use crate::hotkey_hook::{HookEvent, KeyboardHookManager, ShortcutConfig};
 use crate::platform::{load_app_hicon, set_clipboard_text, Callback, SystemTrayIcon};
 use crate::state::AppState;
-use crate::conversation::CaptureConfig;
+use crate::conversation::export::Format as ExportFormat;
 use crate::text::DictationMode;
 
 const HUD_HTML: &str = include_str!("../assets/hud.html");
 const SETTINGS_HTML: &str = include_str!("../assets/settings.html");
+const CONVERSATION_HTML: &str = include_str!("../assets/conversation.html");
 
 const FONT_CHAKRA_600: &[u8] = include_bytes!("../assets/fonts/chakra-petch-600.woff2");
 const FONT_INTER_VAR: &[u8] = include_bytes!("../assets/fonts/inter-var.woff2");
@@ -84,6 +85,7 @@ enum GuiUserEvent {
     Hook(HookEvent),
     IpcHud(String),
     IpcSettings(String),
+    IpcConversation(String),
     ShowSettings,
     Tick,
     FinalizeDone {
@@ -224,6 +226,35 @@ fn hide_hud(hud_window: &Window) {
     let hwnd = hud_window.hwnd() as HWND;
     unsafe {
         let _ = ShowWindow(hwnd, SW_HIDE);
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct ConvIpc {
+    cmd: String,
+    #[serde(default)]
+    format: Option<String>,
+}
+
+fn show_conversation_window(window: &Window) {
+    window.set_visible(true);
+    window.set_minimized(false);
+    let hwnd = window.hwnd() as HWND;
+    unsafe {
+        let _ = ShowWindow(hwnd, SW_SHOW);
+    }
+    window.set_focus();
+}
+
+fn push_conversation_state(webview: &WebView, app: &LocalDictateApp) {
+    if let Ok(json_str) = serde_json::to_string(&app.conversation.view_json(400)) {
+        let _ = webview.evaluate_script(&format!("window.convUpdate({json_str});"));
+    }
+}
+
+fn conversation_toast(webview: &WebView, msg: &str, ok: bool) {
+    if let Ok(m) = serde_json::to_string(msg) {
+        let _ = webview.evaluate_script(&format!("window.convToast({m}, {ok});"));
     }
 }
 
@@ -678,6 +709,29 @@ pub fn run_gui_app(
 
     let settings_win_id = settings_window.id();
 
+    let conv_window = WindowBuilder::new()
+        .with_title("LocalDictate Conversation")
+        .with_theme(Some(Theme::Dark))
+        .with_inner_size(LogicalSize::new(980.0, 640.0))
+        .with_min_inner_size(LogicalSize::new(640.0, 420.0))
+        .with_resizable(true)
+        .with_visible(false)
+        .build(&event_loop)
+        .map_err(|e| format!("Failed creating Conversation window: {e}"))?;
+    apply_settings_icon(&conv_window);
+    let conv_proxy = proxy.clone();
+    let conv_webview = WebViewBuilder::new_with_web_context(&mut web_context)
+        .with_visible(false)
+        .with_html(with_fonts(CONVERSATION_HTML))
+        .with_ipc_handler(move |req: Request<String>| {
+            let _ = conv_proxy.send_event(GuiUserEvent::IpcConversation(req.body().clone()));
+        })
+        .build(&conv_window)
+        .map_err(|e| format!("Failed creating Conversation WebView2: {e}"))?;
+    let conv_win_id = conv_window.id();
+    let mut conv_visible = false;
+    let mut last_conv_push = Instant::now();
+
     let (hook_tx, hook_rx) = mpsc::channel::<HookEvent>();
     let cfg = app.live_config();
     let shortcut_cfg = ShortcutConfig::from_strings(
@@ -817,6 +871,61 @@ pub fn run_gui_app(
                 push_settings_state(&settings_webview, &app);
             }
 
+            Event::WindowEvent {
+                event: WindowEvent::CloseRequested,
+                window_id,
+                ..
+            } if window_id == conv_win_id => {
+                if app.conversation_active() {
+                    // Session keeps running; never lose the window.
+                    conv_window.set_minimized(true);
+                } else {
+                    conv_visible = false;
+                    conv_window.set_visible(false);
+                    let _ = conv_webview.set_visible(false);
+                }
+            }
+
+            Event::UserEvent(GuiUserEvent::IpcConversation(body)) => {
+                if let Ok(msg) = serde_json::from_str::<ConvIpc>(&body) {
+                    match msg.cmd.as_str() {
+                        "ready" => push_conversation_state(&conv_webview, &app),
+                        "stop" => {
+                            app.conversation.stop();
+                            push_conversation_state(&conv_webview, &app);
+                            sync_hud(&hud_window, &hud_webview, &app, &mut layout);
+                            push_settings_state(&settings_webview, &app);
+                        }
+                        "copy_context" => {
+                            let text = app.conversation.context_text();
+                            if text.trim().is_empty() {
+                                conversation_toast(&conv_webview, "Nothing to copy yet", false);
+                            } else {
+                                match set_clipboard_text(&text) {
+                                    Ok(()) => conversation_toast(&conv_webview, "Copied current segment + 60 s tail", true),
+                                    Err(e) => conversation_toast(&conv_webview, &format!("Copy failed: {e}"), false),
+                                }
+                            }
+                        }
+                        "export" => {
+                            let fmt = msg.format.as_deref().and_then(ExportFormat::parse);
+                            match fmt.map(|f| app.conversation.export(f)) {
+                                Some(Ok(path)) => conversation_toast(&conv_webview, &format!("Saved {}", path.display()), true),
+                                Some(Err(e)) => conversation_toast(&conv_webview, &e, false),
+                                None => conversation_toast(&conv_webview, "Unknown export format", false),
+                            }
+                        }
+                        "open_folder" => match app.conversation.session_dir() {
+                            Some(dir) if dir.is_dir() => {
+                                let _ = Command::new("explorer").arg(dir).spawn();
+                            }
+                            _ => conversation_toast(&conv_webview, "No session folder yet", false),
+                        },
+                        _ => {}
+                    }
+                }
+            }
+
             Event::UserEvent(GuiUserEvent::ShowSettings) => {
                 let _ = settings_webview.set_visible(true);
                 show_settings_window(&settings_window);
@@ -860,9 +969,19 @@ pub fn run_gui_app(
                         } else if app.state() != AppState::Idle {
                             app.set_last_error(Some("Finish dictation before Conversation Mode".to_string()));
                             layout.error_until = Some(Instant::now() + Duration::from_secs(3));
-                        } else if let Err(err) = app.conversation.start(CaptureConfig::default()) {
-                            app.set_last_error(Some(err));
-                            layout.error_until = Some(Instant::now() + Duration::from_secs(3));
+                        } else {
+                            match app.start_conversation() {
+                                Ok(()) => {
+                                    conv_visible = true;
+                                    let _ = conv_webview.set_visible(true);
+                                    show_conversation_window(&conv_window);
+                                    push_conversation_state(&conv_webview, &app);
+                                }
+                                Err(err) => {
+                                    app.set_last_error(Some(err));
+                                    layout.error_until = Some(Instant::now() + Duration::from_secs(3));
+                                }
+                            }
                         }
                         sync_hud(&hud_window, &hud_webview, &app, &mut layout);
                         push_settings_state(&settings_webview, &app);
@@ -1136,6 +1255,11 @@ pub fn run_gui_app(
                 if !err_active && layout.error_until.is_some() {
                     layout.error_until = None;
                     app.clear_last_error();
+                }
+
+                if conv_visible && last_conv_push.elapsed() >= Duration::from_millis(250) {
+                    last_conv_push = Instant::now();
+                    push_conversation_state(&conv_webview, &app);
                 }
 
                 if st != last_tick_state {

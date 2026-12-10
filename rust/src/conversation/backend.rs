@@ -94,6 +94,8 @@ pub trait TranscriptionBackend: Send {
 pub trait DictationResidency {
     fn unload(&self);
     fn is_loaded(&self) -> bool;
+    /// Bring dictation back after Conversation Mode released it. Default: lazy reload.
+    fn restore(&self) {}
 }
 
 impl DictationResidency for crate::moonshine::MoonshineTranscriber {
@@ -102,6 +104,9 @@ impl DictationResidency for crate::moonshine::MoonshineTranscriber {
     }
     fn is_loaded(&self) -> bool {
         crate::moonshine::MoonshineTranscriber::is_loaded(self)
+    }
+    fn restore(&self) {
+        let _ = self.preload_async();
     }
 }
 
