@@ -34,6 +34,7 @@ pub struct TranscriptAccumulator {
     partial: [Option<String>; 2],
     last_start: [u64; 2],
     queue_gaps_seen: [usize; 2],
+    stalls_seen: [usize; 2],
     pub monotonic_fixes: u32,
     pub recycles_seen: u32,
     pub fatal: Option<String>,
@@ -50,7 +51,7 @@ impl TranscriptAccumulator {
             BackendEvent::Partial { src, text, .. } => self.partial[ix(src)] = Some(text),
             BackendEvent::Final { src, text, start_ms, end_ms } => {
                 self.partial[ix(src)] = None;
-                let text = text.trim().to_string();
+                let text = collapse_repeats(text.trim());
                 if text.is_empty() {
                     return;
                 }
@@ -90,6 +91,15 @@ impl TranscriptAccumulator {
         self.queue_gaps_seen[ix(src)] = gaps.len();
     }
 
+    /// Record capture stalls (`QueueStats::stalls`). Idempotent like `record_queue_gaps`.
+    pub fn record_stall_gaps(&mut self, src: SourceId, stalls: &[(u64, u64)]) {
+        let seen = self.stalls_seen[ix(src)];
+        for &(at, len) in stalls.iter().skip(seen) {
+            self.gaps.push(Gap { src, at_ms: at, len_ms: len, cause: "capture stalled: stream reopened".into() });
+        }
+        self.stalls_seen[ix(src)] = stalls.len();
+    }
+
     pub fn lines(&self) -> &[Line] {
         &self.lines
     }
@@ -127,6 +137,49 @@ impl TranscriptAccumulator {
         }
         s
     }
+}
+
+const MIN_PHRASE: usize = 2;
+const MAX_PHRASE: usize = 12;
+const MIN_REPEATS: usize = 3;
+
+fn norm_word(w: &str) -> String {
+    w.chars().filter(|c| c.is_alphanumeric() || *c == '\'').flat_map(|c| c.to_lowercase()).collect()
+}
+
+/// Repetition-hallucination guard: a phrase of 2-12 words repeated 3+ times in a row
+/// (ignoring case and punctuation) is kept once. Deterministic; shortest phrase wins.
+pub fn collapse_repeats(text: &str) -> String {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let keys: Vec<String> = words.iter().map(|w| norm_word(w)).collect();
+    let mut out: Vec<&str> = Vec::with_capacity(words.len());
+    let mut i = 0;
+    while i < words.len() {
+        let mut skip = 0;
+        let mut len = 0;
+        for l in MIN_PHRASE..=MAX_PHRASE {
+            if i + l * MIN_REPEATS > words.len() {
+                break;
+            }
+            let mut reps = 1;
+            while i + (reps + 1) * l <= words.len() && keys[i..i + l] == keys[i + reps * l..i + (reps + 1) * l] {
+                reps += 1;
+            }
+            if reps >= MIN_REPEATS {
+                skip = reps * l;
+                len = l;
+                break;
+            }
+        }
+        if skip > 0 {
+            out.extend_from_slice(&words[i..i + len]);
+            i += skip;
+        } else {
+            out.push(words[i]);
+            i += 1;
+        }
+    }
+    out.join(" ")
 }
 
 const STOP: &[&str] = &[
@@ -211,5 +264,36 @@ mod tests {
         assert!(content_word_crosstalk("waiting kitchen", own, other) > 0.4);
         // A word both clips share is not leakage.
         assert_eq!(content_word_crosstalk("tonight", own, "tonight again"), 0.0);
+    }
+
+    #[test]
+    fn repeated_phrase_collapses_to_one() {
+        assert_eq!(collapse_repeats(&["I'm going to do it."; 9].join(" ")), "I'm going to do it.");
+        assert_eq!(collapse_repeats(&["So, I have to do this."; 11].join(" ")), "So, I have to do this.");
+        assert_eq!(collapse_repeats("well i'm going to do it I'M GOING TO DO IT, i'm going to do it ok"), "well i'm going to do it ok");
+    }
+
+    #[test]
+    fn normal_speech_and_short_repeats_are_untouched() {
+        for t in ["no no no no", "thank you thank you", "I think so. I think so, really.", "one two three four"] {
+            assert_eq!(collapse_repeats(t), t);
+        }
+    }
+
+    #[test]
+    fn final_events_are_guarded() {
+        let mut a = TranscriptAccumulator::new();
+        a.apply(fin(SourceId::Me, &["I'm going to do it."; 9].join(" "), 0, 5000));
+        assert_eq!(a.lines()[0].text, "I'm going to do it.");
+    }
+
+    #[test]
+    fn stall_gaps_recorded_once() {
+        let mut a = TranscriptAccumulator::new();
+        a.record_stall_gaps(SourceId::Others, &[(281_000, 20_000)]);
+        a.record_stall_gaps(SourceId::Others, &[(281_000, 20_000)]);
+        assert_eq!(a.gaps().len(), 1);
+        assert_eq!(a.gaps()[0].len_ms, 20_000);
+        assert!(a.gaps()[0].cause.contains("stalled"));
     }
 }

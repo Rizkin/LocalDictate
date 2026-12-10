@@ -285,6 +285,7 @@ impl LocalDictateApp {
         let engine_changed = EngineKind::from_id(&prev.engine) != kind
             || prev.model_path != new_cfg.model_path
             || prev.model_arch != new_cfg.model_arch
+            || prev.models_dir != new_cfg.models_dir
             || prev.parakeet_model_dir != new_cfg.parakeet_model_dir
             || prev.whisper_model_dir != new_cfg.whisper_model_dir
             || prev.whisper_python != new_cfg.whisper_python;

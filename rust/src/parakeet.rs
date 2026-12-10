@@ -16,7 +16,13 @@ const MAX_TOKENS_PER_STEP: usize = 10;
 pub const PARAKEET_FILES_HINT: &str =
     "nemo128.onnx, encoder-model(.int8).onnx, decoder_joint-model(.int8).onnx, vocab.txt";
 
+pub const PARAKEET_FOLDER: &str = "parakeet-tdt-0.6b-v2";
+
 pub fn resolve_parakeet_dir(explicit: &str) -> PathBuf {
+    resolve_parakeet_dir_in(explicit, "")
+}
+
+pub fn resolve_parakeet_dir_in(explicit: &str, models_dir: &str) -> PathBuf {
     if !explicit.trim().is_empty() {
         return PathBuf::from(explicit.trim());
     }
@@ -25,19 +31,18 @@ pub fn resolve_parakeet_dir(explicit: &str) -> PathBuf {
             return PathBuf::from(env_dir);
         }
     }
+    if let Some(found) = crate::config::existing_model_folder(models_dir, PARAKEET_FOLDER) {
+        return found;
+    }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
-            let bundled = dir.join("models").join("parakeet-tdt-0.6b-v2");
+            let bundled = dir.join("models").join(PARAKEET_FOLDER);
             if bundled.is_dir() {
                 return bundled;
             }
         }
     }
-    let local = std::env::var("LOCALAPPDATA").unwrap_or_default();
-    PathBuf::from(local)
-        .join("LocalDictate")
-        .join("models")
-        .join("parakeet-tdt-0.6b-v2")
+    crate::config::model_folder(models_dir, PARAKEET_FOLDER)
 }
 
 fn pick(dir: &Path, int8: &str, fp32: &str) -> Option<PathBuf> {

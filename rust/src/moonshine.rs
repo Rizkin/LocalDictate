@@ -159,7 +159,15 @@ pub fn resolve_moonshine_dll_path() -> PathBuf {
     PathBuf::from("moonshine.dll")
 }
 
+pub const MOONSHINE_FOLDER: &str = "small-streaming-en";
+
 pub fn resolve_moonshine_model_dir(explicit: Option<&str>) -> PathBuf {
+    resolve_moonshine_model_dir_in(explicit, "")
+}
+
+/// Order: explicit path, env var, `<models_dir>\small-streaming-en`, installer layout,
+/// Moonshine's own cache, then `<models_dir>\small-streaming-en` as the download target.
+pub fn resolve_moonshine_model_dir_in(explicit: Option<&str>, models_dir: &str) -> PathBuf {
     if let Some(s) = explicit {
         if !s.trim().is_empty() {
             return PathBuf::from(s);
@@ -169,6 +177,9 @@ pub fn resolve_moonshine_model_dir(explicit: Option<&str>) -> PathBuf {
         if !env_dir.trim().is_empty() {
             return PathBuf::from(env_dir);
         }
+    }
+    if let Some(found) = crate::config::existing_model_folder(models_dir, MOONSHINE_FOLDER) {
+        return found;
     }
     // Installer layout: <install dir>\models\small-streaming-en
     if let Ok(exe) = std::env::current_exe() {
@@ -192,13 +203,7 @@ pub fn resolve_moonshine_model_dir(explicit: Option<&str>) -> PathBuf {
             return cached;
         }
     }
-    if let Ok(profile) = std::env::var("USERPROFILE") {
-        return PathBuf::from(profile)
-            .join(".localdictate")
-            .join("models")
-            .join("moonshine-small-streaming");
-    }
-    PathBuf::from(".localdictate/models/moonshine-small-streaming")
+    crate::config::model_folder(models_dir, MOONSHINE_FOLDER)
 }
 
 impl MoonshineApi {
@@ -374,8 +379,12 @@ pub struct MoonshineTranscriber {
 
 impl MoonshineTranscriber {
     pub fn new(model_path: Option<&str>, model_arch: u32) -> Self {
+        Self::new_in(model_path, "", model_arch)
+    }
+
+    pub fn new_in(model_path: Option<&str>, models_dir: &str, model_arch: u32) -> Self {
         Self {
-            model_path: resolve_moonshine_model_dir(model_path),
+            model_path: resolve_moonshine_model_dir_in(model_path, models_dir),
             model_arch,
             inner: Arc::new(Mutex::new(TranscriberInner {
                 api: None,

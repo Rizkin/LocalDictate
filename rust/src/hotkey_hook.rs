@@ -7,7 +7,7 @@
 //! Push-to-talk release is detected by polling the key state on a timer.
 
 use std::sync::{
-    atomic::{AtomicU32, Ordering},
+    atomic::{AtomicBool, AtomicU32, Ordering},
     mpsc, Arc, Mutex,
 };
 use std::thread::{self, JoinHandle};
@@ -87,6 +87,50 @@ pub enum HookEvent {
     ToggleTriggered,
     CancelTriggered,
     ChangeModeTriggered,
+    /// A navigation key pressed while the mode picker is open.
+    Picker(PickerKey),
+}
+
+/// Keys the mode picker claims, but only while it is open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PickerKey {
+    Up,
+    Down,
+    Enter,
+    Escape,
+    /// 1-based row number, 1..=5.
+    Digit(u8),
+}
+
+impl PickerKey {
+    /// Name understood by `window.pickerKey` in `hud.html`.
+    pub fn js_name(self) -> String {
+        match self {
+            Self::Up => "up".into(),
+            Self::Down => "down".into(),
+            Self::Enter => "enter".into(),
+            Self::Escape => "escape".into(),
+            Self::Digit(n) => n.to_string(),
+        }
+    }
+}
+
+const ID_PICKER_BASE: i32 = 10;
+const PICKER_KEYS: [(PickerKey, u32); 9] = [
+    (PickerKey::Up, VK_UP as u32),
+    (PickerKey::Down, VK_DOWN as u32),
+    (PickerKey::Enter, VK_RETURN as u32),
+    (PickerKey::Escape, VK_ESCAPE as u32),
+    (PickerKey::Digit(1), b'1' as u32),
+    (PickerKey::Digit(2), b'2' as u32),
+    (PickerKey::Digit(3), b'3' as u32),
+    (PickerKey::Digit(4), b'4' as u32),
+    (PickerKey::Digit(5), b'5' as u32),
+];
+
+fn picker_key_for_id(id: i32) -> Option<PickerKey> {
+    let i = id.checked_sub(ID_PICKER_BASE)?;
+    PICKER_KEYS.get(usize::try_from(i).ok()?).map(|(k, _)| *k)
 }
 
 pub fn parse_shortcut(spec: &str) -> Result<ShortcutSpec, String> {
@@ -277,6 +321,7 @@ struct HotkeyState {
     config: ShortcutConfig,
     recording_active: bool,
     capture_mode: bool,
+    picker_open: bool,
 }
 
 /// Which shortcuts should be registered right now, keyed by hotkey id.
@@ -287,6 +332,13 @@ fn active_hotkeys(st: &HotkeyState) -> Vec<(i32, ShortcutSpec)> {
         return Vec::new();
     }
     let mut out = Vec::new();
+    // Picker keys come first so Esc closes the picker instead of cancelling.
+    if st.picker_open {
+        for (i, (_, vk)) in PICKER_KEYS.iter().enumerate() {
+            let spec = ShortcutSpec { ctrl: false, alt: false, shift: false, win: false, vk: *vk };
+            out.push((ID_PICKER_BASE + i as i32, spec));
+        }
+    }
     let mut add = |id: i32, spec: Option<ShortcutSpec>| {
         if let Some(spec) = spec {
             if !out.iter().any(|(_, s)| *s == spec) {
@@ -330,6 +382,9 @@ fn ptt_released(spec: ShortcutSpec, is_down: impl Fn(u16) -> bool) -> bool {
 }
 
 fn event_for_id(id: i32) -> Option<HookEvent> {
+    if let Some(k) = picker_key_for_id(id) {
+        return Some(HookEvent::Picker(k));
+    }
     match id {
         ID_TOGGLE => Some(HookEvent::ToggleTriggered),
         ID_CANCEL => Some(HookEvent::CancelTriggered),
@@ -343,6 +398,7 @@ fn event_for_id(id: i32) -> Option<HookEvent> {
 pub struct KeyboardHookManager {
     state: Arc<Mutex<HotkeyState>>,
     thread_id: Arc<AtomicU32>,
+    picker_open: AtomicBool,
     thread: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -352,6 +408,7 @@ impl KeyboardHookManager {
             config,
             recording_active: false,
             capture_mode: false,
+            picker_open: false,
         }));
         let thread_id = Arc::new(AtomicU32::new(0));
         let st_thread = Arc::clone(&state);
@@ -367,6 +424,7 @@ impl KeyboardHookManager {
             let mgr = Self {
                 state,
                 thread_id,
+                picker_open: AtomicBool::new(false),
                 thread: Mutex::new(Some(handle)),
             };
             mgr.stop();
@@ -375,8 +433,16 @@ impl KeyboardHookManager {
         Ok(Self {
             state,
             thread_id,
+            picker_open: AtomicBool::new(false),
             thread: Mutex::new(Some(handle)),
         })
+    }
+
+    /// Claim or release the picker's navigation keys. Cheap when unchanged.
+    pub fn set_picker_open(&self, open: bool) {
+        if self.picker_open.swap(open, Ordering::SeqCst) != open {
+            self.update(|st| st.picker_open = open);
+        }
     }
 
     fn update(&self, f: impl FnOnce(&mut HotkeyState)) {
@@ -570,7 +636,49 @@ mod tests {
             config: ShortcutConfig::default(),
             recording_active: recording,
             capture_mode: capture,
+            picker_open: false,
         }
+    }
+
+    #[test]
+    fn picker_keys_are_claimed_only_while_open() {
+        let mut st = state(false, false);
+        assert!(active_hotkeys(&st).iter().all(|(id, _)| picker_key_for_id(*id).is_none()));
+        st.picker_open = true;
+        let keys: Vec<_> = active_hotkeys(&st).iter().filter_map(|(id, _)| picker_key_for_id(*id)).collect();
+        assert_eq!(keys.len(), 9);
+        assert!(keys.contains(&PickerKey::Digit(5)) && keys.contains(&PickerKey::Enter));
+        st.picker_open = false;
+        assert!(active_hotkeys(&st).iter().all(|(id, _)| picker_key_for_id(*id).is_none()));
+    }
+
+    #[test]
+    fn picker_escape_beats_cancel_while_recording() {
+        let mut st = state(true, false);
+        st.picker_open = true;
+        let hk = active_hotkeys(&st);
+        let esc = hk.iter().find(|(_, s)| s.vk == VK_ESCAPE as u32).unwrap();
+        assert_eq!(event_for_id(esc.0), Some(HookEvent::Picker(PickerKey::Escape)));
+        assert!(!hk.iter().any(|(id, _)| *id == ID_CANCEL));
+        st.picker_open = false;
+        assert!(active_hotkeys(&st).iter().any(|(id, _)| *id == ID_CANCEL));
+    }
+
+    #[test]
+    fn picker_capture_mode_releases_everything() {
+        let mut st = state(false, true);
+        st.picker_open = true;
+        assert!(active_hotkeys(&st).is_empty());
+    }
+
+    #[test]
+    fn picker_ids_map_to_keys_and_js_names() {
+        assert_eq!(picker_key_for_id(ID_PICKER_BASE), Some(PickerKey::Up));
+        assert_eq!(picker_key_for_id(ID_PICKER_BASE + 4), Some(PickerKey::Digit(1)));
+        assert_eq!(picker_key_for_id(ID_PICKER_BASE + 9), None);
+        assert_eq!(picker_key_for_id(ID_CHANGE_MODE), None);
+        assert_eq!(PickerKey::Digit(3).js_name(), "3");
+        assert_eq!(PickerKey::Escape.js_name(), "escape");
     }
 
     #[test]
@@ -617,6 +725,8 @@ mod tests {
         mgr.begin_shortcut_capture();
         mgr.cancel_shortcut_capture();
         mgr.update_shortcuts(ShortcutConfig::default());
+        mgr.set_picker_open(true);
+        mgr.set_picker_open(false);
         mgr.set_recording_active(false);
         mgr.stop();
     }

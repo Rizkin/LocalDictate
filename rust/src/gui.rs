@@ -30,7 +30,7 @@ use crate::hotkey_hook::{HookEvent, KeyboardHookManager, ShortcutConfig};
 use crate::platform::{load_app_hicon, set_clipboard_text, Callback, SystemTrayIcon};
 use crate::state::AppState;
 use crate::conversation::export::Format as ExportFormat;
-use crate::engine::EngineKind;
+use crate::engine::{model_size_mib, EngineKind};
 use crate::text::DictationMode;
 
 const HUD_HTML: &str = include_str!("../assets/hud.html");
@@ -390,6 +390,9 @@ fn build_settings_state_json(app: &LocalDictateApp) -> serde_json::Value {
         );
     }
 
+    let model_info = EngineKind::from_id(&cfg.engine).info(cfg.model_arch);
+    let model_path = app.engine().describe();
+
     serde_json::json!({
         "status": status,
         "active_mode": cfg.active_mode,
@@ -403,8 +406,13 @@ fn build_settings_state_json(app: &LocalDictateApp) -> serde_json::Value {
             "engines": EngineKind::ALL.iter().map(|k| serde_json::json!({"id": k.id(), "label": k.label()})).collect::<Vec<_>>(),
             "locked_modes": locked_modes(EngineKind::from_id(&cfg.engine)),
             "arch": cfg.model_arch,
+            "arch_label": model_info.arch_label,
+            "runtime_label": model_info.runtime_label,
+            "mode_label": model_info.mode_label,
+            "size_mib": model_size_mib(std::path::Path::new(&model_path)).map(|v| (v * 100.0).round() / 100.0),
+            "models_dir": crate::config::effective_models_dir(&cfg.models_dir).to_string_lossy(),
             "status": app.model_status_str(),
-            "path": app.engine().describe(),
+            "path": model_path,
         },
         "latest_transcript": latest_transcript,
         "self_test": app.last_self_test(),
@@ -535,6 +543,9 @@ fn sync_hud(
     layout: &mut HudLayoutState,
 ) {
     let (should_show, (logical_w, logical_h), payload) = build_hud_payload(app, layout);
+    if let Some(hook) = app.kb_hook() {
+        hook.set_picker_open(layout.mode_switcher_open);
+    }
 
     if should_show {
         let size_key = (logical_w.round() as i32, logical_h.round() as i32);
@@ -1058,6 +1069,11 @@ pub fn run_gui_app(
                     app.cancel_recording();
                     sync_hud(&hud_window, &hud_webview, &app, &mut layout);
                     push_settings_state(&settings_webview, &app);
+                }
+                HookEvent::Picker(key) => {
+                    if layout.mode_switcher_open {
+                        let _ = hud_webview.evaluate_script(&format!("window.pickerKey('{}');", key.js_name()));
+                    }
                 }
                 HookEvent::ChangeModeTriggered => {
                     if app.conversation_active() {

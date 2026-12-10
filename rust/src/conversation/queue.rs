@@ -43,6 +43,8 @@ pub struct QueueStats {
     pub dropped_ms: u64,
     /// (session_ms of dropped block, length ms)
     pub gaps: Vec<(u64, u64)>,
+    /// (session_ms, length ms) where the capture stream delivered nothing and was reopened.
+    pub stalls: Vec<(u64, u64)>,
 }
 
 #[derive(Default)]
@@ -81,6 +83,12 @@ impl BoundedAudioQueue {
         }
         g.q.push_back(b);
         outcome
+    }
+
+    /// Record a capture stall (no audio delivered) so the transcript shows an explicit gap.
+    pub fn note_stall(&self, at_ms: u64, len_ms: u64) {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.stats.stalls.push((at_ms, len_ms));
     }
 
     pub fn pop(&self) -> Option<AudioBlock> {

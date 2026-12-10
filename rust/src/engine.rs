@@ -10,11 +10,48 @@ use crate::config::DictateConfig;
 use crate::conversation::backend::DictationResidency;
 use crate::conversation::backend_inproc::{InProcBackend, InProcConfig};
 use crate::moonshine::MoonshineTranscriber;
-use crate::parakeet::{resolve_parakeet_dir, ParakeetModel};
+use crate::parakeet::{resolve_parakeet_dir_in, ParakeetModel};
 use crate::text::DictationMode;
 use crate::whisper::WhisperSidecar;
 
 pub const DEFAULT_ENGINE: &str = "moonshine-small";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EngineInfo {
+    pub arch_label: String,
+    pub runtime_label: &'static str,
+    pub mode_label: &'static str,
+}
+
+/// Size of a model folder in MiB, cached per path (Settings refreshes often).
+pub fn model_size_mib(dir: &std::path::Path) -> Option<f64> {
+    use std::collections::HashMap;
+    static CACHE: std::sync::OnceLock<Mutex<HashMap<PathBuf, f64>>> = std::sync::OnceLock::new();
+    let cache = CACHE.get_or_init(Default::default);
+    if let Some(v) = cache.lock().ok().and_then(|c| c.get(dir).copied()) {
+        return Some(v);
+    }
+    let bytes = dir_bytes(dir, 3)?;
+    let mib = bytes as f64 / (1024.0 * 1024.0);
+    if let Ok(mut c) = cache.lock() {
+        c.insert(dir.to_path_buf(), mib);
+    }
+    Some(mib)
+}
+
+fn dir_bytes(dir: &std::path::Path, depth: u32) -> Option<u64> {
+    let rd = std::fs::read_dir(dir).ok()?;
+    let mut total = 0u64;
+    for e in rd.flatten() {
+        let Ok(md) = e.metadata() else { continue };
+        if md.is_file() {
+            total += md.len();
+        } else if md.is_dir() && depth > 0 {
+            total += dir_bytes(&e.path(), depth - 1).unwrap_or(0);
+        }
+    }
+    Some(total)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EngineKind {
@@ -48,6 +85,27 @@ impl EngineKind {
             Self::MoonshineSmall => "Moonshine Small (streaming)",
             Self::ParakeetV2 => "Parakeet TDT 0.6B v2",
             Self::WhisperMediumEn => "Whisper Medium.en (GPU)",
+        }
+    }
+
+    /// Badges for the Settings model card. Everything here is per engine, never Moonshine's.
+    pub fn info(self, moonshine_arch: u32) -> EngineInfo {
+        match self {
+            Self::MoonshineSmall => EngineInfo {
+                arch_label: format!("Arch {moonshine_arch}"),
+                runtime_label: "Quantized ORT CPU",
+                mode_label: "Streaming",
+            },
+            Self::ParakeetV2 => EngineInfo {
+                arch_label: "TDT 0.6B v2".to_string(),
+                runtime_label: "ORT CPU",
+                mode_label: "Batch",
+            },
+            Self::WhisperMediumEn => EngineInfo {
+                arch_label: "Medium.en".to_string(),
+                runtime_label: "CUDA GPU",
+                mode_label: "Batch",
+            },
         }
     }
 
@@ -274,15 +332,15 @@ pub fn build_engine(cfg: &DictateConfig) -> Arc<dyn SpeechEngine> {
     match kind {
         EngineKind::MoonshineSmall => {
             let override_path = (!cfg.model_path.trim().is_empty()).then_some(cfg.model_path.as_str());
-            Arc::new(MoonshineTranscriber::new(override_path, cfg.model_arch))
+            Arc::new(MoonshineTranscriber::new_in(override_path, &cfg.models_dir, cfg.model_arch))
         }
         EngineKind::ParakeetV2 => {
-            let dir = resolve_parakeet_dir(&cfg.parakeet_model_dir);
+            let dir = resolve_parakeet_dir_in(&cfg.parakeet_model_dir, &cfg.models_dir);
             Arc::new(BatchEngine::with_conversation(kind, Box::new(ParakeetModel::new(dir.clone())), Some(dir)))
         }
         EngineKind::WhisperMediumEn => Arc::new(BatchEngine::new(
             kind,
-            Box::new(WhisperSidecar::new(&cfg.whisper_model_dir, &cfg.whisper_python)),
+            Box::new(WhisperSidecar::new(&cfg.whisper_model_dir, &cfg.models_dir, &cfg.whisper_python)),
         )),
     }
 }
@@ -303,6 +361,28 @@ mod tests {
             Ok(format!("{} bytes", pcm.len()))
         }
         fn unload(&mut self) {}
+    }
+
+    #[test]
+    fn badges_are_per_engine_and_never_borrow_moonshine_labels() {
+        let m = EngineKind::MoonshineSmall.info(4);
+        assert_eq!((m.arch_label.as_str(), m.runtime_label, m.mode_label), ("Arch 4", "Quantized ORT CPU", "Streaming"));
+        let p = EngineKind::ParakeetV2.info(4);
+        assert_eq!((p.runtime_label, p.mode_label), ("ORT CPU", "Batch"));
+        assert!(!p.arch_label.contains("Arch 4"));
+        let w = EngineKind::WhisperMediumEn.info(4);
+        assert_eq!((w.runtime_label, w.mode_label), ("CUDA GPU", "Batch"));
+    }
+
+    #[test]
+    fn model_size_sums_nested_files_and_is_none_for_missing_dir() {
+        let t = std::env::temp_dir().join(format!("ld_size_{}", std::process::id()));
+        std::fs::create_dir_all(t.join("sub")).unwrap();
+        std::fs::write(t.join("a.bin"), vec![0u8; 1024 * 1024]).unwrap();
+        std::fs::write(t.join("sub").join("b.bin"), vec![0u8; 1024 * 1024]).unwrap();
+        assert!((model_size_mib(&t).unwrap() - 2.0).abs() < 0.001);
+        assert!(model_size_mib(&t.join("missing")).is_none());
+        let _ = std::fs::remove_dir_all(&t);
     }
 
     #[test]

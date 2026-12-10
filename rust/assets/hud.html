@@ -1874,32 +1874,40 @@
     sendIpc({ cmd: 'set_window_style', style: 'classic' });
   });
 
-  window.addEventListener('keydown', function (ev) {
+  // Shared by DOM key events (demo/browser) and the native hook: the HUD never
+  // takes focus, so the host forwards picker keys via window.pickerKey().
+  function pickerKey(key) {
     if (!state.mode_switcher_open) {
-      return;
+      return false;
     }
-    if (ev.key === 'ArrowDown') {
-      ev.preventDefault();
+    if (key === 'down') {
       focusedModeIndex = (focusedModeIndex + 1) % MODES.length;
       updateFocusedRowClass();
-    } else if (ev.key === 'ArrowUp') {
-      ev.preventDefault();
+    } else if (key === 'up') {
       focusedModeIndex = (focusedModeIndex - 1 + MODES.length) % MODES.length;
       updateFocusedRowClass();
-    } else if (ev.key === 'Enter') {
-      ev.preventDefault();
+    } else if (key === 'enter') {
       var chosen = MODES[focusedModeIndex] || MODES[0];
-      if (isModeLocked(chosen.id)) { return; }
-      sendIpc({ cmd: 'select_mode', mode: chosen.id });
-    } else if (ev.key === 'Escape') {
-      ev.preventDefault();
+      if (!isModeLocked(chosen.id)) { sendIpc({ cmd: 'select_mode', mode: chosen.id }); }
+    } else if (key === 'escape') {
       sendIpc({ cmd: 'close_mode_switcher' });
-    } else if (ev.key >= '1' && ev.key <= '5') {
-      ev.preventDefault();
-      var idx = parseInt(ev.key, 10) - 1;
-      if (MODES[idx]) {
+    } else if (key >= '1' && key <= '5') {
+      var idx = parseInt(key, 10) - 1;
+      if (MODES[idx] && !isModeLocked(MODES[idx].id)) {
         sendIpc({ cmd: 'select_mode', mode: MODES[idx].id });
       }
+    } else {
+      return false;
+    }
+    return true;
+  }
+  window.pickerKey = pickerKey;
+
+  window.addEventListener('keydown', function (ev) {
+    var map = { ArrowDown: 'down', ArrowUp: 'up', Enter: 'enter', Escape: 'escape' };
+    var key = map[ev.key] || ev.key;
+    if (pickerKey(key)) {
+      ev.preventDefault();
     }
   });
 

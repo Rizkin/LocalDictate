@@ -12,7 +12,10 @@ const FRAME: usize = RATE * 30 / 1000;
 const PREROLL: usize = RATE * 300 / 1000;
 const END_SILENCE: usize = RATE * 700 / 1000;
 const MIN_SPEECH: usize = RATE * 250 / 1000;
-const MAX_UTTERANCE: usize = RATE * 25;
+/// Unbroken speech is forced out at this length, at the quietest point of its last `DIP_WINDOW`
+/// instead of mid-word. Short windows also keep Parakeet from looping on long inputs.
+const MAX_UTTERANCE: usize = RATE * 10;
+const DIP_WINDOW: usize = RATE * 2;
 const PARTIAL_EVERY: usize = RATE * 2;
 const MIN_THRESHOLD: f32 = 0.008;
 
@@ -93,13 +96,50 @@ impl Segmenter {
         } else {
             self.silence += f.len();
         }
-        if self.silence >= END_SILENCE || self.buf.len() >= MAX_UTTERANCE {
+        if self.silence >= END_SILENCE {
             return self.finish_utterance(rec);
+        }
+        if self.buf.len() >= MAX_UTTERANCE {
+            return self.split_at_dip(rec);
         }
         if self.buf.len() >= self.partial_len + PARTIAL_EVERY && self.speech >= MIN_SPEECH {
             self.partial_len = self.buf.len();
             self.partial = rec.recognize(&self.buf)?;
         }
+        Ok(())
+    }
+
+    /// Cut at the lowest-RMS frame of the trailing `DIP_WINDOW`; the rest carries on as the
+    /// next utterance of the same unbroken speech.
+    fn split_at_dip(&mut self, rec: &mut dyn Recognizer) -> Result<(), String> {
+        let n = self.buf.len();
+        let mut best = (f32::MAX, n);
+        let mut i = n.saturating_sub(DIP_WINDOW);
+        while i + FRAME <= n {
+            let level = rms(&self.buf[i..i + FRAME]);
+            if level <= best.0 {
+                best = (level, i + FRAME / 2);
+            }
+            i += FRAME;
+        }
+        let cut = best.1.clamp(1, n);
+        let text = rec.recognize(&self.buf[..cut])?;
+        if !text.trim().is_empty() {
+            self.finals.push(EngineLine {
+                id: self.next_id,
+                text,
+                start_s: self.start as f32 / RATE as f32,
+                dur_s: cut as f32 / RATE as f32,
+                complete: true,
+            });
+        }
+        self.next_id += 1;
+        self.buf.drain(..cut);
+        self.start += cut;
+        self.speech = self.buf.len();
+        self.silence = 0;
+        self.partial.clear();
+        self.partial_len = 0;
         Ok(())
     }
 
@@ -270,7 +310,23 @@ mod tests {
         let mut e = engine();
         e.feed(SourceId::Me, &tone(27.0)).unwrap();
         let lines = poll(&mut e, SourceId::Me, false);
-        assert!(lines.iter().any(|l| l.complete && l.dur_s <= 25.1), "{lines:?}");
+        assert!(lines.iter().any(|l| l.complete && l.dur_s <= 10.1), "{lines:?}");
         assert!(poll(&mut e, SourceId::Others, false).is_empty());
+    }
+
+    #[test]
+    fn forced_cut_lands_on_the_quietest_dip_not_mid_word() {
+        let mut e = engine();
+        // Speech with a 150 ms dip at 9.0 s, then more speech: the 10 s cap fires at ~10 s.
+        for chunk in [tone(9.0), quiet(0.15), tone(3.0)] {
+            e.feed(SourceId::Me, &chunk).unwrap();
+        }
+        let lines = poll(&mut e, SourceId::Me, false);
+        let first = lines.iter().find(|l| l.complete).expect("a forced final");
+        assert!(first.dur_s > 8.9 && first.dur_s < 9.3, "cut at {}", first.dur_s);
+        // The remainder keeps going as the next utterance, starting where the cut was.
+        let rest = poll(&mut e, SourceId::Me, true);
+        let next = rest.iter().find(|l| l.complete).expect("remainder final");
+        assert!((next.start_s - (first.start_s + first.dur_s)).abs() < 0.05, "{first:?} {next:?}");
     }
 }

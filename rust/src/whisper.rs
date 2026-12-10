@@ -33,19 +33,23 @@ pub fn resolve_python(explicit: &str) -> Option<PathBuf> {
 }
 
 pub fn resolve_model_dir(explicit: &str) -> PathBuf {
+    resolve_model_dir_in(explicit, "")
+}
+
+pub fn resolve_model_dir_in(explicit: &str, models_dir: &str) -> PathBuf {
     if !explicit.trim().is_empty() {
         return PathBuf::from(explicit.trim());
     }
     if let Some(p) = env_path("LOCALDICTATE_WHISPER_MODEL_DIR") {
         return p;
     }
+    if let Some(p) = crate::config::existing_model_folder(models_dir, MODEL_FOLDER) {
+        return p;
+    }
     if let Some(p) = exe_dir().map(|d| d.join("models").join(MODEL_FOLDER)).filter(|p| p.is_dir()) {
         return p;
     }
-    PathBuf::from(std::env::var("LOCALAPPDATA").unwrap_or_default())
-        .join("LocalDictate")
-        .join("models")
-        .join(MODEL_FOLDER)
+    crate::config::model_folder(models_dir, MODEL_FOLDER)
 }
 
 fn resolve_script() -> Option<PathBuf> {
@@ -101,10 +105,10 @@ pub struct WhisperSidecar {
 }
 
 impl WhisperSidecar {
-    pub fn new(model_dir_setting: &str, python_setting: &str) -> Self {
+    pub fn new(model_dir_setting: &str, models_dir: &str, python_setting: &str) -> Self {
         Self {
             python_setting: python_setting.to_string(),
-            model_dir: resolve_model_dir(model_dir_setting),
+            model_dir: resolve_model_dir_in(model_dir_setting, models_dir),
             proc: None,
         }
     }

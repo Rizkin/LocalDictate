@@ -2298,12 +2298,7 @@
                 </div>
                 <div>
                   <h3 id="model-name" class="model-name">Moonshine v2 Small Streaming (English)</h3>
-                  <div class="tag-row">
-                    <span class="rule-tag">arch 4</span>
-                    <span class="rule-tag">135.87 MiB</span>
-                    <span class="rule-tag">Quantized ORT CPU</span>
-                    <span class="rule-tag">~2.15 ms finalize</span>
-                  </div>
+                  <div id="model-tags" class="tag-row"></div>
                 </div>
               </div>
               <span id="model-status-badge" class="badge badge-green">Loaded</span>
@@ -2319,9 +2314,13 @@
                 <span class="spec-key">Architecture</span>
                 <span id="model-arch-val" class="spec-val">Moonshine v2 Small Streaming (arch 4)</span>
               </div>
-              <div class="spec-row moonshine-only">
+              <div class="spec-row">
                 <span class="spec-key">Footprint</span>
-                <span class="spec-val">135.87 MiB (Quantized ONNX)</span>
+                <span id="model-size-val" class="spec-val">-</span>
+              </div>
+              <div class="spec-row">
+                <span class="spec-key">Runtime</span>
+                <span id="model-runtime-val" class="spec-val">-</span>
               </div>
               <div class="spec-row moonshine-only">
                 <span class="spec-key">Streaming Finalize</span>
@@ -2334,6 +2333,10 @@
               <div class="spec-row moonshine-only">
                 <span class="spec-key">Accuracy</span>
                 <div class="bar-meter-track"><div class="bar-meter-fill" style="width:86%;"></div></div>
+              </div>
+              <div class="spec-row">
+                <span class="spec-key">Models Folder</span>
+                <span id="models-dir-val" class="spec-val spec-mono">-</span>
               </div>
               <div class="spec-row">
                 <span class="spec-key">Model Path</span>
@@ -2742,6 +2745,10 @@
     maxSecondsBadge: document.getElementById('max-seconds-badge'),
     engineSelect: document.getElementById('engine-select'),
     modelName: document.getElementById('model-name'),
+    modelTags: document.getElementById('model-tags'),
+    modelSizeVal: document.getElementById('model-size-val'),
+    modelRuntimeVal: document.getElementById('model-runtime-val'),
+    modelsDirVal: document.getElementById('models-dir-val'),
     modelStatusBadge: document.getElementById('model-status-badge'),
     modelArchVal: document.getElementById('model-arch-val'),
     modelPathVal: document.getElementById('model-path-val'),
@@ -3310,6 +3317,19 @@
       });
     }
     els.engineSelect.value = engineId;
+    var sizeText = m.size_mib != null ? Number(m.size_mib).toFixed(2) + ' MiB' : 'not downloaded';
+    els.modelSizeVal.textContent = sizeText;
+    els.modelRuntimeVal.textContent = (m.runtime_label || '-') + (m.mode_label ? ' · ' + m.mode_label : '');
+    els.modelsDirVal.textContent = m.models_dir || '-';
+    els.modelTags.innerHTML = '';
+    [m.arch_label, m.size_mib != null ? Number(m.size_mib).toFixed(2) + ' MiB' : null, m.runtime_label, m.mode_label]
+      .filter(Boolean)
+      .forEach(function (t) {
+        var tag = document.createElement('span');
+        tag.className = 'rule-tag';
+        tag.textContent = t;
+        els.modelTags.appendChild(tag);
+      });
     els.modelPathVal.textContent = m.path || state.config.model_path || 'Auto-resolved local cache';
 
     var st = String(m.status || 'ready').toLowerCase();

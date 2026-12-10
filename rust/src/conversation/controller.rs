@@ -483,7 +483,9 @@ fn run_pump(ctl: Arc<ConversationController>, sources: Vec<PumpSource>, clock: S
             acc.apply(e);
         }
         for s in &sources {
-            acc.record_queue_gaps(s.src, &s.queue.stats().gaps);
+            let st = s.queue.stats();
+            acc.record_queue_gaps(s.src, &st.gaps);
+            acc.record_stall_gaps(s.src, &st.stalls);
         }
 
         // 3. Memory watchdog (1 Hz). Recycle triggers live in the backend; here: warn + pause.
@@ -551,7 +553,9 @@ fn run_pump(ctl: Arc<ConversationController>, sources: Vec<PumpSource>, clock: S
     backend.poll(&mut evs);
     acc.apply_all(evs);
     for s in &sources {
-        acc.record_queue_gaps(s.src, &s.queue.stats().gaps);
+        let st = s.queue.stats();
+        acc.record_queue_gaps(s.src, &st.gaps);
+        acc.record_stall_gaps(s.src, &st.stalls);
     }
     flush_pause(&mut acc, &mut pause_span);
     drop(backend);

@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::hotkey_hook::parse_shortcut;
 use crate::platform::parse_hotkey;
@@ -18,6 +18,52 @@ pub const DEFAULT_CHANNELS: u16 = 1;
 pub const DEFAULT_SAMPLE_WIDTH: u16 = 2;
 pub const DEFAULT_MAX_SECONDS: f64 = 60.0;
 pub const DEFAULT_MODEL_ARCH: u32 = 4;
+
+/// Preferred home for speech models when a `D:` drive exists.
+pub const D_DRIVE_MODELS_DIR: &str = r"D:\LocalDictate\models";
+
+/// `%LOCALAPPDATA%\LocalDictate\models`: where models lived before `models_dir` existed.
+pub fn legacy_models_dir() -> PathBuf {
+    PathBuf::from(std::env::var("LOCALAPPDATA").unwrap_or_default()).join("LocalDictate").join("models")
+}
+
+fn pick_models_dir(d_drive_exists: bool, legacy: &Path) -> PathBuf {
+    if d_drive_exists {
+        PathBuf::from(D_DRIVE_MODELS_DIR)
+    } else {
+        legacy.to_path_buf()
+    }
+}
+
+/// Default `models_dir`: `D:\LocalDictate\models` if `D:\` exists, else the legacy folder.
+pub fn default_models_dir() -> String {
+    pick_models_dir(Path::new(r"D:\").exists(), &legacy_models_dir()).to_string_lossy().into_owned()
+}
+
+/// The configured models folder, or the default when the setting is empty.
+pub fn effective_models_dir(setting: &str) -> PathBuf {
+    let t = setting.trim();
+    if t.is_empty() {
+        PathBuf::from(default_models_dir())
+    } else {
+        PathBuf::from(t)
+    }
+}
+
+fn existing_in(roots: &[&Path], folder: &str) -> Option<PathBuf> {
+    roots.iter().map(|r| r.join(folder)).find(|p| p.is_dir())
+}
+
+/// `<models_dir>\<folder>` if it exists, else the legacy `C:` copy if only that exists.
+pub fn existing_model_folder(models_dir: &str, folder: &str) -> Option<PathBuf> {
+    let primary = effective_models_dir(models_dir);
+    existing_in(&[&primary, &legacy_models_dir()], folder)
+}
+
+/// Where a model folder should live (and be downloaded to): always under `models_dir`.
+pub fn model_folder(models_dir: &str, folder: &str) -> PathBuf {
+    effective_models_dir(models_dir).join(folder)
+}
 
 const ALLOWED_SAMPLE_RATES: [u32; 5] = [8000, 16000, 22050, 44100, 48000];
 
@@ -134,6 +180,9 @@ pub struct DictateConfig {
     /// Speech engine id: "moonshine-small", "parakeet-v2" or "whisper-medium-en".
     #[serde(default = "default_engine")]
     pub engine: String,
+    /// Root folder for downloaded speech models. Per-engine folders below override it.
+    #[serde(default = "default_models_dir")]
+    pub models_dir: String,
     /// Folder with the Parakeet ONNX files. Empty = auto-detect.
     #[serde(default)]
     pub parakeet_model_dir: String,
@@ -176,6 +225,7 @@ impl Default for DictateConfig {
             model_path: default_model_path(),
             model_arch: default_model_arch(),
             engine: default_engine(),
+            models_dir: default_models_dir(),
             parakeet_model_dir: String::new(),
             whisper_model_dir: String::new(),
             whisper_python: String::new(),
@@ -260,6 +310,39 @@ pub fn save_config(cfg: &DictateConfig, path: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn models_dir_prefers_d_drive_else_legacy() {
+        let legacy = PathBuf::from(r"C:\Users\x\AppData\Local\LocalDictate\models");
+        assert_eq!(pick_models_dir(true, &legacy), PathBuf::from(D_DRIVE_MODELS_DIR));
+        assert_eq!(pick_models_dir(false, &legacy), legacy);
+    }
+
+    #[test]
+    fn empty_setting_uses_default_and_explicit_wins() {
+        assert_eq!(effective_models_dir("  "), PathBuf::from(default_models_dir()));
+        assert_eq!(effective_models_dir(r"E:\m"), PathBuf::from(r"E:\m"));
+        assert_eq!(model_folder(r"E:\m", "x"), PathBuf::from(r"E:\m").join("x"));
+    }
+
+    #[test]
+    fn old_config_without_models_dir_loads_with_default() {
+        let c: DictateConfig = serde_json::from_str("{}").unwrap();
+        assert_eq!(c.models_dir, default_models_dir());
+    }
+
+    #[test]
+    fn existing_folder_search_prefers_first_root() {
+        let t = std::env::temp_dir().join(format!("ld_models_{}", std::process::id()));
+        let (a, b) = (t.join("a"), t.join("b"));
+        std::fs::create_dir_all(a.join("m")).unwrap();
+        std::fs::create_dir_all(b.join("m")).unwrap();
+        assert_eq!(existing_in(&[&a, &b], "m"), Some(a.join("m")));
+        std::fs::remove_dir_all(a.join("m")).unwrap();
+        assert_eq!(existing_in(&[&a, &b], "m"), Some(b.join("m")));
+        assert_eq!(existing_in(&[&a, &b], "nope"), None);
+        let _ = std::fs::remove_dir_all(&t);
+    }
 
     #[test]
     fn validators_and_config_roundtrip() {

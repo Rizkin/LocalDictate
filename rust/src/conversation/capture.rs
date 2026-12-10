@@ -9,6 +9,7 @@ use crate::audio::{cpal_device_name, candidate_input_devices, downmix_to_mono_f3
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{SampleFormat, StreamConfig};
 use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -77,6 +78,86 @@ pub fn note_glitch(slot: &StateSlot) {
             SourceState::Running => SourceState::Degraded { glitches: 1 },
             ref other => other.clone(),
         };
+    }
+}
+
+/// No callbacks for this long, right after audible audio, means a dead stream (not silence).
+pub const STALL_MS: u64 = 15_000;
+const ENERGY_EPS: f32 = 1e-4;
+
+pub fn has_energy(data: &[f32]) -> bool {
+    data.iter().any(|s| s.abs() > ENERGY_EPS)
+}
+
+/// Written by the audio callback, read by the capture thread's watchdog.
+#[derive(Default)]
+pub struct CaptureHealth {
+    last_cb_ms: AtomicU64,
+    last_had_energy: AtomicBool,
+    device_changed: AtomicBool,
+}
+
+impl CaptureHealth {
+    pub fn on_callback(&self, now_ms: u64, energy: bool) {
+        self.last_cb_ms.store(now_ms, Ordering::Relaxed);
+        self.last_had_energy.store(energy, Ordering::Relaxed);
+    }
+    pub fn flag_device_changed(&self) {
+        self.device_changed.store(true, Ordering::SeqCst);
+    }
+    pub fn reset(&self, now_ms: u64) {
+        self.last_cb_ms.store(now_ms, Ordering::Relaxed);
+        self.last_had_energy.store(false, Ordering::Relaxed);
+        self.device_changed.store(false, Ordering::SeqCst);
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StallAction {
+    None,
+    /// Stream silent > `STALL_MS` after non-zero energy; log once (mic: nothing else to do).
+    LogStall,
+    /// Rebuild the stream on the current default device.
+    Reopen { stalled_ms: u64, device_changed: bool },
+}
+
+/// Pure stall decision. WASAPI loopback legitimately stops delivering during system
+/// silence, so a stall only counts when the last audio heard was audible.
+#[derive(Default)]
+pub struct StallWatch {
+    logged: bool,
+}
+
+impl StallWatch {
+    pub fn check(&mut self, now_ms: u64, h: &CaptureHealth, loopback: bool) -> StallAction {
+        let last = h.last_cb_ms.load(Ordering::Relaxed);
+        let silent = now_ms.saturating_sub(last);
+        let changed = h.device_changed.swap(false, Ordering::SeqCst);
+        if silent < STALL_MS {
+            self.logged = false;
+        }
+        if loopback && changed {
+            return StallAction::Reopen { stalled_ms: silent, device_changed: true };
+        }
+        if silent >= STALL_MS && h.last_had_energy.load(Ordering::Relaxed) {
+            if loopback {
+                return StallAction::Reopen { stalled_ms: silent, device_changed: false };
+            }
+            if !self.logged {
+                self.logged = true;
+                return StallAction::LogStall;
+            }
+        }
+        StallAction::None
+    }
+}
+
+/// A reopened stream is healthy again: drop the sticky `Degraded` flag.
+pub fn clear_degraded(slot: &StateSlot) {
+    if let Ok(mut s) = slot.lock() {
+        if matches!(*s, SourceState::Degraded { .. }) {
+            *s = SourceState::Running;
+        }
     }
 }
 
@@ -312,6 +393,116 @@ fn find_output_device(host: &cpal::Host, name: &Option<String>) -> Result<cpal::
     }
 }
 
+struct Opened {
+    stream: cpal::Stream,
+    pipe: Arc<Mutex<SourcePipe>>,
+}
+
+fn open_stream(
+    src: SourceId,
+    device_name: &Option<String>,
+    clock: SessionClock,
+    queue: &Arc<BoundedAudioQueue>,
+    state: &StateSlot,
+    health: &Arc<CaptureHealth>,
+) -> Result<Opened, String> {
+    let host = cpal::default_host();
+    let (device, supported) = match src {
+        SourceId::Me => {
+            let name = device_name.clone().unwrap_or_default();
+            let dev = candidate_input_devices(&host, &name, 0)?
+                .into_iter()
+                .next()
+                .ok_or("No microphone device available")?;
+            let cfg = dev
+                .default_input_config()
+                .map_err(|e| mic_err(src, format!("Microphone config error: {e}")))?;
+            (dev, cfg)
+        }
+        SourceId::Others => {
+            let dev = find_output_device(&host, device_name)?;
+            // Loopback: capture on a render endpoint, so use the OUTPUT config.
+            let cfg = dev
+                .default_output_config()
+                .map_err(|e| format!("Loopback config error: {e}"))?;
+            (dev, cfg)
+        }
+    };
+    let channels = supported.channels() as usize;
+    let rate = supported.sample_rate();
+    let fmt = supported.sample_format();
+    let stream_config: StreamConfig = supported.into();
+    let pipe = Arc::new(Mutex::new(SourcePipe::new(src, rate, Arc::clone(queue))));
+    let err_state = Arc::clone(state);
+    let err_health = Arc::clone(health);
+    let err_fn = move |e: cpal::Error| {
+        if is_nonfatal(e.kind()) {
+            note_glitch(&err_state);
+            if matches!(e.kind(), cpal::ErrorKind::DeviceChanged) {
+                err_health.flag_device_changed();
+            }
+        } else {
+            set_failed(&err_state, &clock, format!("{} stream error: {e}", src.as_str()));
+        }
+    };
+    let timeout = Some(Duration::from_secs(2));
+    macro_rules! build {
+        ($t:ty, $conv:expr) => {{
+            let p = Arc::clone(&pipe);
+            let st = Arc::clone(state);
+            let h = Arc::clone(health);
+            device.build_input_stream(
+                stream_config.clone(),
+                move |data: &[$t], _: &cpal::InputCallbackInfo| {
+                    let now = clock.now_ms();
+                    let conv = $conv;
+                    let v: Vec<f32> = data.iter().map(conv).collect();
+                    h.on_callback(now, has_energy(&v));
+                    if let Ok(mut g) = p.try_lock() {
+                        g.feed_interleaved(&v, channels, now);
+                        if let Some(c) = g.take_mic_block_change() {
+                            set_mic_block(&st, c);
+                        }
+                    }
+                },
+                err_fn,
+                timeout,
+            )
+        }};
+    }
+    let stream = match fmt {
+        SampleFormat::F32 => {
+            let p = Arc::clone(&pipe);
+            let st = Arc::clone(state);
+            let h = Arc::clone(health);
+            device.build_input_stream(
+                stream_config.clone(),
+                move |data: &[f32], _: &cpal::InputCallbackInfo| {
+                    let now = clock.now_ms();
+                    h.on_callback(now, has_energy(data));
+                    if let Ok(mut g) = p.try_lock() {
+                        g.feed_interleaved(data, channels, now);
+                        if let Some(c) = g.take_mic_block_change() {
+                            set_mic_block(&st, c);
+                        }
+                    }
+                },
+                err_fn,
+                timeout,
+            )
+        }
+        SampleFormat::I16 => build!(i16, |&s: &i16| s as f32 / 32768.0),
+        SampleFormat::I32 => build!(i32, |&s: &i32| (s as f64 / 2_147_483_648.0) as f32),
+        SampleFormat::U16 => build!(u16, |&s: &u16| (s as f32 - 32768.0) / 32768.0),
+        other => return Err(format!("Unsupported sample format: {other:?}")),
+    }
+    .map_err(|e| mic_err(src, format!("Failed building capture stream: {e}")))?;
+    stream.play().map_err(|e| mic_err(src, format!("Failed starting capture stream: {e}")))?;
+    Ok(Opened { stream, pipe })
+}
+
+const REOPEN_RETRY_MS: u64 = 2_000;
+
 fn run_capture(
     src: SourceId,
     device_name: Option<String>,
@@ -321,110 +512,87 @@ fn run_capture(
     start_tx: mpsc::Sender<Result<(), String>>,
     stop_rx: mpsc::Receiver<()>,
 ) {
-    let built = (|| -> Result<(cpal::Stream, Arc<Mutex<SourcePipe>>), String> {
-        let host = cpal::default_host();
-        let (device, supported) = match src {
-            SourceId::Me => {
-                let name = device_name.clone().unwrap_or_default();
-                let dev = candidate_input_devices(&host, &name, 0)?
-                    .into_iter()
-                    .next()
-                    .ok_or("No microphone device available")?;
-                let cfg = dev
-                    .default_input_config()
-                    .map_err(|e| mic_err(src, format!("Microphone config error: {e}")))?;
-                (dev, cfg)
-            }
-            SourceId::Others => {
-                let dev = find_output_device(&host, &device_name)?;
-                // Loopback: capture on a render endpoint, so use the OUTPUT config.
-                let cfg = dev
-                    .default_output_config()
-                    .map_err(|e| format!("Loopback config error: {e}"))?;
-                (dev, cfg)
-            }
-        };
-        let channels = supported.channels() as usize;
-        let rate = supported.sample_rate();
-        let fmt = supported.sample_format();
-        let stream_config: StreamConfig = supported.into();
-        let pipe = Arc::new(Mutex::new(SourcePipe::new(src, rate, queue)));
-        let err_state = Arc::clone(&state);
-        let err_fn = move |e: cpal::Error| {
-            if is_nonfatal(e.kind()) {
-                note_glitch(&err_state);
-            } else {
-                set_failed(&err_state, &clock, format!("{} stream error: {e}", src.as_str()));
-            }
-        };
-        let timeout = Some(Duration::from_secs(2));
-        macro_rules! build {
-            ($t:ty, $conv:expr) => {{
-                let p = Arc::clone(&pipe);
-                let st = Arc::clone(&state);
-                device.build_input_stream(
-                    stream_config.clone(),
-                    move |data: &[$t], _: &cpal::InputCallbackInfo| {
-                        let now = clock.now_ms();
-                        if let Ok(mut g) = p.try_lock() {
-                            let conv = $conv;
-                            let v: Vec<f32> = data.iter().map(conv).collect();
-                            g.feed_interleaved(&v, channels, now);
-                            if let Some(c) = g.take_mic_block_change() {
-                                set_mic_block(&st, c);
-                            }
-                        }
-                    },
-                    err_fn,
-                    timeout,
-                )
-            }};
-        }
-        let stream = match fmt {
-            SampleFormat::F32 => {
-                let p = Arc::clone(&pipe);
-                let st = Arc::clone(&state);
-                device.build_input_stream(
-                    stream_config.clone(),
-                    move |data: &[f32], _: &cpal::InputCallbackInfo| {
-                        let now = clock.now_ms();
-                        if let Ok(mut g) = p.try_lock() {
-                            g.feed_interleaved(data, channels, now);
-                            if let Some(c) = g.take_mic_block_change() {
-                                set_mic_block(&st, c);
-                            }
-                        }
-                    },
-                    err_fn,
-                    timeout,
-                )
-            }
-            SampleFormat::I16 => build!(i16, |&s: &i16| s as f32 / 32768.0),
-            SampleFormat::I32 => build!(i32, |&s: &i32| (s as f64 / 2_147_483_648.0) as f32),
-            SampleFormat::U16 => build!(u16, |&s: &u16| (s as f32 - 32768.0) / 32768.0),
-            other => return Err(format!("Unsupported sample format: {other:?}")),
-        }
-        .map_err(|e| mic_err(src, format!("Failed building capture stream: {e}")))?;
-        stream.play().map_err(|e| mic_err(src, format!("Failed starting capture stream: {e}")))?;
-        Ok((stream, pipe))
-    })();
-
-    match built {
+    let health = Arc::new(CaptureHealth::default());
+    health.reset(clock.now_ms());
+    let first = match open_stream(src, &device_name, clock, &queue, &state, &health) {
+        Ok(o) => o,
         Err(e) => {
             let _ = start_tx.send(Err(e));
+            return;
         }
-        Ok((stream, pipe)) => {
-            if let Ok(mut s) = state.lock() {
-                *s = SourceState::Running;
+    };
+    if let Ok(mut s) = state.lock() {
+        *s = SourceState::Running;
+    }
+    let _ = start_tx.send(Ok(()));
+
+    let loopback = src == SourceId::Others;
+    let mut cur = Some(first);
+    let mut watch = StallWatch::default();
+    let mut retry_at = 0u64;
+    loop {
+        match stop_rx.recv_timeout(Duration::from_millis(500)) {
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            _ => break,
+        }
+        let now = clock.now_ms();
+        let reopen = if cur.is_some() {
+            match watch.check(now, &health, loopback) {
+                StallAction::None => None,
+                StallAction::LogStall => {
+                    stall_log(src, now, 0, false, false);
+                    None
+                }
+                StallAction::Reopen { stalled_ms, device_changed } => {
+                    stall_log(src, now, stalled_ms, device_changed, true);
+                    // The stream delivered nothing for `stalled_ms`: make that explicit.
+                    if stalled_ms >= super::clock::RESYNC_THRESHOLD_MS {
+                        queue.note_stall(now.saturating_sub(stalled_ms), stalled_ms);
+                    }
+                    if let Some(old) = cur.take() {
+                        drop(old.stream);
+                        if let Ok(mut g) = old.pipe.lock() {
+                            g.flush();
+                        }
+                    }
+                    Some(())
+                }
             }
-            let _ = start_tx.send(Ok(()));
-            let _ = stop_rx.recv();
-            drop(stream);
-            if let Ok(mut g) = pipe.lock() {
-                g.flush();
+        } else if now >= retry_at {
+            Some(())
+        } else {
+            None
+        };
+        if reopen.is_some() {
+            match open_stream(src, &device_name, clock, &queue, &state, &health) {
+                Ok(o) => {
+                    health.reset(clock.now_ms());
+                    clear_degraded(&state);
+                    cur = Some(o);
+                }
+                Err(e) => {
+                    crate::hotkey_hook::debug_log(|| format!("{} reopen failed: {e}", src.as_str()));
+                    retry_at = now + REOPEN_RETRY_MS;
+                }
             }
         }
     }
+    if let Some(o) = cur {
+        drop(o.stream);
+        if let Ok(mut g) = o.pipe.lock() {
+            g.flush();
+        }
+    }
+}
+
+fn stall_log(src: SourceId, now_ms: u64, stalled_ms: u64, device_changed: bool, reopening: bool) {
+    let msg = format!(
+        "conversation: {} stream stall {stalled_ms} ms at {now_ms} ms (device_changed={device_changed}, audible audio before stall); {}",
+        src.as_str(),
+        if reopening { "reopening" } else { "no action for microphone" }
+    );
+    eprintln!("LocalDictate: {msg}");
+    crate::hotkey_hook::debug_log(|| msg.clone());
 }
 
 #[cfg(test)]
@@ -565,6 +733,73 @@ mod tests {
         let (mut p, q) = pipe(16_000);
         p.feed_mono(&vec![0.0; 16_000], 1000);
         assert_eq!(q.depth_blocks(), 10);
+    }
+
+    fn health(last_cb: u64, energy: bool) -> CaptureHealth {
+        let h = CaptureHealth::default();
+        h.on_callback(last_cb, energy);
+        h
+    }
+
+    #[test]
+    fn loopback_dead_after_audible_audio_is_reopened() {
+        // Regression: others went quiet at ~281 s (state degraded, no gaps, no reopen).
+        let mut w = StallWatch::default();
+        let h = health(280_900, true);
+        assert_eq!(w.check(290_000, &h, true), StallAction::None);
+        assert_eq!(
+            w.check(296_000, &h, true),
+            StallAction::Reopen { stalled_ms: 15_100, device_changed: false }
+        );
+    }
+
+    #[test]
+    fn loopback_silence_is_not_a_stall() {
+        let mut w = StallWatch::default();
+        let h = health(10_000, false);
+        assert_eq!(w.check(300_000, &h, true), StallAction::None);
+    }
+
+    #[test]
+    fn device_change_reopens_loopback_immediately_once() {
+        let mut w = StallWatch::default();
+        let h = health(50_000, true);
+        h.flag_device_changed();
+        assert!(matches!(w.check(50_200, &h, true), StallAction::Reopen { device_changed: true, .. }));
+        assert_eq!(w.check(50_700, &h, true), StallAction::None);
+    }
+
+    #[test]
+    fn reopen_resets_the_watch() {
+        let mut w = StallWatch::default();
+        let h = health(0, true);
+        assert!(matches!(w.check(20_000, &h, true), StallAction::Reopen { .. }));
+        h.reset(20_000);
+        assert_eq!(w.check(30_000, &h, true), StallAction::None);
+    }
+
+    #[test]
+    fn mic_stall_is_logged_once_and_never_reopened() {
+        let mut w = StallWatch::default();
+        let h = health(1_000, true);
+        h.flag_device_changed();
+        assert_eq!(w.check(20_000, &h, false), StallAction::LogStall);
+        assert_eq!(w.check(21_000, &h, false), StallAction::None);
+        h.on_callback(22_000, true);
+        assert_eq!(w.check(22_500, &h, false), StallAction::None);
+        assert_eq!(w.check(40_000, &h, false), StallAction::LogStall);
+    }
+
+    #[test]
+    fn energy_detector_and_degraded_clear() {
+        assert!(!has_energy(&[0.0; 64]));
+        assert!(has_energy(&[0.0, 0.01]));
+        let slot: StateSlot = Arc::new(Mutex::new(SourceState::Degraded { glitches: 3 }));
+        clear_degraded(&slot);
+        assert_eq!(*slot.lock().unwrap(), SourceState::Running);
+        *slot.lock().unwrap() = SourceState::Failed { reason: "x".into(), at_ms: 1 };
+        clear_degraded(&slot);
+        assert!(matches!(*slot.lock().unwrap(), SourceState::Failed { .. }));
     }
 
     /// Manual: `cargo test --offline --locked manual_dual_capture_60s -- --ignored --nocapture`
