@@ -30,7 +30,7 @@ pub struct AudioBlock {
 pub enum PushOutcome {
     Accepted,
     /// Queue was full: the oldest block was dropped (and counted).
-    DroppedOldest { dropped_ms: u64 },
+    DroppedOldest { at_ms: u64, dropped_ms: u64 },
 }
 
 #[derive(Debug, Clone, Default)]
@@ -78,7 +78,7 @@ impl BoundedAudioQueue {
                 g.stats.dropped_samples += n;
                 g.stats.dropped_ms = samples_to_ms(g.stats.dropped_samples);
                 g.stats.gaps.push((old.session_ms, ms));
-                outcome = PushOutcome::DroppedOldest { dropped_ms: ms };
+                outcome = PushOutcome::DroppedOldest { at_ms: old.session_ms, dropped_ms: ms };
             }
         }
         g.q.push_back(b);

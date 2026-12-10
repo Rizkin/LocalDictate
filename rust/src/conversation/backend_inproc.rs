@@ -4,7 +4,9 @@
 //! it is freed and a fresh one created (moonshine#231).
 
 use super::backend::*;
-use super::queue::{AudioBlock, BoundedAudioQueue, QueueStats, SourceId, DEFAULT_CAPACITY_BLOCKS};
+use super::capture::{has_energy, STALL_MS};
+use super::clock::RATE_HZ;
+use super::queue::{AudioBlock, BoundedAudioQueue, PushOutcome, QueueStats, SourceId, DEFAULT_CAPACITY_BLOCKS};
 use super::sysmem;
 use super::watchdog::{Watchdog, WatchdogConfig};
 use crate::moonshine::{extract_transcript_text_lines, MoonshineApi};
@@ -56,25 +58,25 @@ pub struct TimeMap {
 
 /// Block start differing from the continuous expectation by more than this re-anchors.
 const REANCHOR_MS: u64 = 250;
+const ASR_STALL_SAMPLES: u64 = STALL_MS * RATE_HZ / 1000;
 
 impl TimeMap {
     pub fn fed_ms(&self) -> u64 {
         self.fed_samples * 1000 / 16_000
     }
 
-    /// Register a block about to be fed.
-    pub fn note_block(&mut self, session_ms: u64, samples: usize) {
+    /// Register a block about to be fed. Return true when it starts a new time anchor.
+    pub fn note_block(&mut self, session_ms: u64, samples: usize) -> bool {
         let stream_ms = self.fed_ms();
-        match self.anchors.last() {
-            None => self.anchors.push((stream_ms, session_ms)),
-            Some(&(s0, t0)) => {
-                let expected = t0 + (stream_ms - s0);
-                if session_ms.abs_diff(expected) > REANCHOR_MS {
-                    self.anchors.push((stream_ms, session_ms));
-                }
-            }
+        let reanchor = self.anchors.last().map_or(true, |&(s0, t0)| {
+            let expected = t0 + (stream_ms - s0);
+            session_ms.abs_diff(expected) > REANCHOR_MS
+        });
+        if reanchor {
+            self.anchors.push((stream_ms, session_ms));
         }
         self.fed_samples += samples as u64;
+        reanchor
     }
 
     pub fn to_session(&self, stream_ms: u64) -> u64 {
@@ -95,6 +97,7 @@ struct Track {
     map: TimeMap,
     emitted: HashSet<u64>,
     last_partial: String,
+    audible_without_text: u64,
     finalized: bool,
 }
 
@@ -103,6 +106,7 @@ impl Track {
         self.map.reset();
         self.emitted.clear();
         self.last_partial.clear();
+        self.audible_without_text = 0;
         self.finalized = false;
     }
 
@@ -206,7 +210,7 @@ pub struct InProcBackend {
     shared: Arc<Shared>,
     cmd_tx: Option<Sender<Cmd>>,
     evt_rx: Option<Receiver<BackendEvent>>,
-    pending_evt_tx: Option<Sender<BackendEvent>>,
+    evt_tx: Sender<BackendEvent>,
     join: Option<JoinHandle<()>>,
     started: bool,
 }
@@ -229,7 +233,7 @@ impl InProcBackend {
             shared,
             cmd_tx: None,
             evt_rx: Some(rx),
-            pending_evt_tx: Some(tx),
+            evt_tx: tx,
             join: None,
             started: false,
         }
@@ -276,7 +280,7 @@ impl TranscriptionBackend for InProcBackend {
             return Err(BackendError::AlreadyStarted);
         }
         let factory = self.factory.take().ok_or(BackendError::AlreadyStarted)?;
-        let evt_tx = self.pending_evt_tx.take().ok_or(BackendError::AlreadyStarted)?;
+        let evt_tx = self.evt_tx.clone();
         let (cmd_tx, cmd_rx) = mpsc::channel();
         let (ready_tx, ready_rx) = mpsc::channel::<Result<(), String>>();
         let shared = Arc::clone(&self.shared);
@@ -319,7 +323,15 @@ impl TranscriptionBackend for InProcBackend {
         if !self.shared.alive.load(Ordering::SeqCst) {
             return Err(BackendError::Stopped);
         }
-        self.shared.inbox[ix(src)].push(AudioBlock { src, session_ms, samples: pcm.into() });
+        let outcome = self.shared.inbox[ix(src)].push(AudioBlock { src, session_ms, samples: pcm.into() });
+        if let PushOutcome::DroppedOldest { at_ms, dropped_ms } = outcome {
+            let _ = self.evt_tx.send(BackendEvent::Gap {
+                src,
+                at_ms,
+                len_ms: dropped_ms,
+                cause: "transcription queue overflow".into(),
+            });
+        }
         Ok(())
     }
 
@@ -370,6 +382,7 @@ struct Worker {
     evt_tx: Sender<BackendEvent>,
     engine: Option<Box<dyn Engine>>,
     tracks: [Track; 2],
+    next_source: usize,
     since_poll: [usize; 2],
     quiet_ms: [u64; 2],
     last_block_at: [Option<Instant>; 2],
@@ -415,6 +428,7 @@ impl Worker {
             evt_tx,
             engine: None,
             tracks: Default::default(),
+            next_source: 0,
             since_poll: [0; 2],
             quiet_ms: [0; 2],
             last_block_at: [None; 2],
@@ -451,9 +465,25 @@ impl Worker {
 
     fn feed_block(&mut self, b: &AudioBlock) -> Result<(), String> {
         let i = ix(b.src);
-        self.tracks[i].map.note_block(b.session_ms, b.samples.len());
         let eng = self.engine.as_mut().ok_or("engine closed")?;
         eng.feed(b.src, &b.samples)?;
+        let track = &mut self.tracks[i];
+        let reanchor = track.map.note_block(b.session_ms, b.samples.len());
+        if b.src == SourceId::Others {
+            let audible = has_energy(&b.samples);
+            if reanchor || !audible {
+                track.audible_without_text = 0;
+            }
+            if audible {
+                track.audible_without_text += b.samples.len() as u64;
+            }
+        }
+        let previous = track.audible_without_text.saturating_sub(b.samples.len() as u64);
+        if self.last_block_at[i].is_none() {
+            crate::hotkey_hook::debug_log(|| {
+                format!("conversation: first {} block in stream at {} ms", b.src.as_str(), b.session_ms)
+            });
+        }
         let rms = (b.samples.iter().map(|v| v * v).sum::<f32>() / b.samples.len().max(1) as f32).sqrt();
         let dur = b.samples.len() as u64 * 1000 / 16_000;
         if rms < self.cfg.quiet_rms {
@@ -472,6 +502,14 @@ impl Worker {
             self.since_poll[i] = 0;
             self.poll_src(b.src, false)?;
         }
+        if previous <= ASR_STALL_SAMPLES && self.tracks[i].audible_without_text > ASR_STALL_SAMPLES {
+            let warning = format!(
+                "others: more than 15 s of non-silent audio without new ASR text (session {} ms)",
+                b.session_ms + dur,
+            );
+            crate::hotkey_hook::debug_log(|| warning.clone());
+            self.emit(BackendEvent::Warning(warning));
+        }
         Ok(())
     }
 
@@ -484,7 +522,14 @@ impl Worker {
         let mut lines = Vec::new();
         eng.poll(src, finalize, &mut lines)?;
         let mut evs = Vec::new();
+        let first_final = self.tracks[i].emitted.is_empty();
         self.tracks[i].lines_to_events(src, &lines, &mut evs);
+        if first_final && !self.tracks[i].emitted.is_empty() {
+            crate::hotkey_hook::debug_log(|| format!("conversation: first {} final in stream", src.as_str()));
+        }
+        if !evs.is_empty() {
+            self.tracks[i].audible_without_text = 0;
+        }
         if finalize {
             self.tracks[i].finalized = true;
         }
@@ -494,11 +539,11 @@ impl Worker {
         Ok(())
     }
 
-    fn pop_next(&self) -> Option<AudioBlock> {
-        // Alternate, oldest-first is unnecessary: streams are independent.
-        for s in SRCS {
-            if let Some(b) = self.shared.inbox[ix(s)].pop() {
-                return Some(b);
+    fn pop_next(&mut self) -> Option<AudioBlock> {
+        for i in [self.next_source, 1 - self.next_source] {
+            if let Some(block) = self.shared.inbox[i].pop() {
+                self.next_source = 1 - i;
+                return Some(block);
             }
         }
         None
@@ -931,6 +976,7 @@ pub(crate) mod fake_engine {
         pub fed_after_finalize: u32,
         pub open_failures_left: u32,
         pub open_delay_ms: u64,
+        pub mute_others: bool,
     }
 
     pub struct FakeEngine {
@@ -975,6 +1021,11 @@ pub(crate) mod fake_engine {
             let mut l = self.log.lock().unwrap();
             l.threads.insert(thread::current().id());
             let i = ix(src);
+            if src == SourceId::Others && l.mute_others {
+                self.finalized[i] = finalize;
+                l.frees_after_finalize += u32::from(finalize);
+                return Ok(());
+            }
             // One complete line per full second fed; the remainder is an in-progress line.
             let full = self.fed_ms[i] / 1000;
             for n in 0..full {
@@ -1171,6 +1222,99 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn both_sources_make_progress_while_catching_up_after_two_recycles() {
+        let cfg = InProcConfig { poll_every_blocks: 1, ..quick_cfg() };
+        let log = Arc::new(Mutex::new(Log::default()));
+        let backend = InProcBackend::with_factory(factory(Arc::clone(&log)), cfg.clone());
+        let (tx, rx) = mpsc::channel();
+        let mut worker = Worker::new(factory(Arc::clone(&log)), cfg, Arc::clone(&backend.shared), tx);
+        worker.open_engine().unwrap();
+
+        for (generation, start_ms) in [278_900, 279_900, 280_900].into_iter().enumerate() {
+            if generation > 0 {
+                assert!(worker.do_recycle(RecycleReason::Manual, false, None));
+            }
+            for src in SRCS {
+                for i in 0..10 {
+                    worker.shared.inbox[ix(src)].push(AudioBlock {
+                        src,
+                        session_ms: start_ms + i * 100,
+                        samples: speech_block(1600).into_boxed_slice(),
+                    });
+                }
+            }
+            let first = worker.pop_next().unwrap();
+            let second = worker.pop_next().unwrap();
+            assert_ne!(first.src, second.src, "both sources need progress under backlog");
+            for block in [first, second] {
+                worker.feed_block(&block).unwrap();
+                worker.after_block();
+            }
+            while let Some(block) = worker.pop_next() {
+                worker.feed_block(&block).unwrap();
+                worker.after_block();
+            }
+            let events: Vec<_> = rx.try_iter().collect();
+            for src in SRCS {
+                let lines = finals(&events, src);
+                assert_eq!(lines.len(), 1, "{events:?}");
+                assert_eq!((lines[0].0, lines[0].1), (start_ms, start_ms + 1000));
+            }
+        }
+        assert_eq!(backend.recycle_records().len(), 2);
+        assert_eq!(log.lock().unwrap().feeds, [48_000; 2]);
+    }
+
+    #[test]
+    fn audible_loopback_without_new_text_warns_after_fifteen_seconds() {
+        let cfg = InProcConfig { poll_every_blocks: 1, ..quick_cfg() };
+        let log = Arc::new(Mutex::new(Log { mute_others: true, ..Default::default() }));
+        let backend = InProcBackend::with_factory(factory(Arc::clone(&log)), cfg.clone());
+        let (tx, rx) = mpsc::channel();
+        let mut worker = Worker::new(factory(log), cfg, Arc::clone(&backend.shared), tx);
+        worker.open_engine().unwrap();
+        let mut feed = |src, ms, value| {
+            worker.feed_block(&AudioBlock {
+                src, session_ms: ms, samples: vec![value; 1600].into_boxed_slice(),
+            }).unwrap();
+        };
+        let warnings = |events: Vec<BackendEvent>| {
+            events.into_iter().filter(|ev| matches!(ev, BackendEvent::Warning(_))).count()
+        };
+
+        for i in 0..150 {
+            feed(SourceId::Me, i * 100, 0.1);
+            feed(SourceId::Others, i * 100, 0.01);
+        }
+        let before: Vec<_> = rx.try_iter().collect();
+        assert_eq!(finals(&before, SourceId::Me).len(), 15);
+        assert_eq!(warnings(before), 0);
+        feed(SourceId::Others, 15_000, 0.01);
+        let event = rx.try_recv().unwrap();
+        assert!(matches!(event, BackendEvent::Warning(w) if w.contains("others") && w.contains("15100 ms")));
+        feed(SourceId::Others, 15_100, 0.01);
+        feed(SourceId::Others, 15_200, 0.0);
+        feed(SourceId::Others, 15_300, 0.01);
+        assert_eq!(warnings(rx.try_iter().collect()), 0);
+    }
+
+    #[test]
+    fn dropped_backend_audio_surfaces_its_source_and_session_time() {
+        let log = Arc::new(Mutex::new(Log::default()));
+        let mut b = InProcBackend::with_factory(factory(log), quick_cfg());
+        // With the worker paused at reload, fills the backend queue deterministically.
+        b.started = true;
+        b.shared.alive.store(true, Ordering::SeqCst);
+        for i in 0..=DEFAULT_CAPACITY_BLOCKS {
+            b.feed(SourceId::Others, &[0.1; 1600], 5000 + i as u64 * 100).unwrap();
+        }
+        let events = collect(&mut b);
+        assert!(matches!(&events[..], [BackendEvent::Gap {
+            src: SourceId::Others, at_ms: 5000, len_ms: 100, cause,
+        }] if cause == "transcription queue overflow"));
     }
 
     #[test]

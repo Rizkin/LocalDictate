@@ -94,21 +94,36 @@ pub fn has_energy(data: &[f32]) -> bool {
 pub struct CaptureHealth {
     last_cb_ms: AtomicU64,
     last_had_energy: AtomicBool,
+    // Add one to timestamps where zero means no sample has been observed.
+    first_audio_ms: AtomicU64,
+    last_energy_ms: AtomicU64,
+    xrun_since_energy: AtomicBool,
     device_changed: AtomicBool,
 }
 
 impl CaptureHealth {
-    pub fn on_callback(&self, now_ms: u64, energy: bool) {
-        self.last_cb_ms.store(now_ms, Ordering::Relaxed);
+    fn new(now_ms: u64) -> Self {
+        Self { last_cb_ms: AtomicU64::new(now_ms), ..Self::default() }
+    }
+
+    fn on_callback(&self, now_ms: u64, audio_start_ms: u64, energy: bool) {
+        if energy {
+            self.last_energy_ms.store(now_ms + 1, Ordering::Relaxed);
+            self.xrun_since_energy.store(false, Ordering::Relaxed);
+        }
         self.last_had_energy.store(energy, Ordering::Relaxed);
+        self.last_cb_ms.store(now_ms, Ordering::Release);
+        let _ = self.first_audio_ms.compare_exchange(0, audio_start_ms + 1, Ordering::Release, Ordering::Relaxed);
     }
     pub fn flag_device_changed(&self) {
         self.device_changed.store(true, Ordering::SeqCst);
     }
-    pub fn reset(&self, now_ms: u64) {
-        self.last_cb_ms.store(now_ms, Ordering::Relaxed);
-        self.last_had_energy.store(false, Ordering::Relaxed);
-        self.device_changed.store(false, Ordering::SeqCst);
+    fn flag_xrun(&self) {
+        self.xrun_since_energy.store(true, Ordering::Release);
+    }
+
+    fn first_audio_ms(&self) -> Option<u64> {
+        self.first_audio_ms.load(Ordering::Acquire).checked_sub(1)
     }
 }
 
@@ -126,20 +141,28 @@ pub enum StallAction {
 #[derive(Default)]
 pub struct StallWatch {
     logged: bool,
+    outage_start: Option<u64>,
 }
 
 impl StallWatch {
     pub fn check(&mut self, now_ms: u64, h: &CaptureHealth, loopback: bool) -> StallAction {
-        let last = h.last_cb_ms.load(Ordering::Relaxed);
+        let last = h.last_cb_ms.load(Ordering::Acquire);
         let silent = now_ms.saturating_sub(last);
         let changed = h.device_changed.swap(false, Ordering::SeqCst);
-        if silent < STALL_MS {
+        if silent <= STALL_MS {
             self.logged = false;
         }
+        let recent_xrun = loopback && h.xrun_since_energy.load(Ordering::Acquire)
+            && h.last_energy_ms.load(Ordering::Relaxed).checked_sub(1)
+                .is_some_and(|at| last.saturating_sub(at) <= STALL_MS);
+        let audible = h.last_had_energy.load(Ordering::Relaxed) || recent_xrun;
         if loopback && changed {
-            return StallAction::Reopen { stalled_ms: silent, device_changed: true };
+            // A reroute can happen long after playback ended. Only backdate the
+            // gap when there is evidence that audio had been flowing.
+            let stalled_ms = if audible { silent } else { 0 };
+            return StallAction::Reopen { stalled_ms, device_changed: true };
         }
-        if silent >= STALL_MS && h.last_had_energy.load(Ordering::Relaxed) {
+        if silent > STALL_MS && audible {
             if loopback {
                 return StallAction::Reopen { stalled_ms: silent, device_changed: false };
             }
@@ -149,6 +172,28 @@ impl StallWatch {
             }
         }
         StallAction::None
+    }
+
+    fn begin_recovery(&mut self, at_ms: u64) {
+        self.outage_start.get_or_insert(at_ms);
+    }
+
+    fn confirm_capture(&mut self, h: &CaptureHealth, queue: &BoundedAudioQueue, state: &StateSlot) {
+        if let Some(at_ms) = h.first_audio_ms() {
+            if self.outage_start.is_some() {
+                self.finish_outage(at_ms, queue);
+                clear_degraded(state);
+            }
+        }
+    }
+
+    fn finish_outage(&mut self, end_ms: u64, queue: &BoundedAudioQueue) {
+        if let Some(start_ms) = self.outage_start.take() {
+            let len_ms = end_ms.saturating_sub(start_ms);
+            if len_ms >= super::clock::RESYNC_THRESHOLD_MS {
+                queue.note_stall(start_ms, len_ms);
+            }
+        }
     }
 }
 
@@ -438,8 +483,10 @@ fn open_stream(
     let err_fn = move |e: cpal::Error| {
         if is_nonfatal(e.kind()) {
             note_glitch(&err_state);
-            if matches!(e.kind(), cpal::ErrorKind::DeviceChanged) {
-                err_health.flag_device_changed();
+            match e.kind() {
+                cpal::ErrorKind::DeviceChanged => err_health.flag_device_changed(),
+                cpal::ErrorKind::Xrun => err_health.flag_xrun(),
+                _ => {}
             }
         } else {
             set_failed(&err_state, &clock, format!("{} stream error: {e}", src.as_str()));
@@ -457,9 +504,12 @@ fn open_stream(
                     let now = clock.now_ms();
                     let conv = $conv;
                     let v: Vec<f32> = data.iter().map(conv).collect();
-                    h.on_callback(now, has_energy(&v));
                     if let Ok(mut g) = p.try_lock() {
                         g.feed_interleaved(&v, channels, now);
+                        if !v.is_empty() {
+                            let duration = v.len() as u64 * 1000 / (channels as u64 * rate as u64);
+                            h.on_callback(now, now.saturating_sub(duration), has_energy(&v));
+                        }
                         if let Some(c) = g.take_mic_block_change() {
                             set_mic_block(&st, c);
                         }
@@ -479,9 +529,12 @@ fn open_stream(
                 stream_config.clone(),
                 move |data: &[f32], _: &cpal::InputCallbackInfo| {
                     let now = clock.now_ms();
-                    h.on_callback(now, has_energy(data));
                     if let Ok(mut g) = p.try_lock() {
                         g.feed_interleaved(data, channels, now);
+                        if !data.is_empty() {
+                            let duration = data.len() as u64 * 1000 / (channels as u64 * rate as u64);
+                            h.on_callback(now, now.saturating_sub(duration), has_energy(data));
+                        }
                         if let Some(c) = g.take_mic_block_change() {
                             set_mic_block(&st, c);
                         }
@@ -512,8 +565,10 @@ fn run_capture(
     start_tx: mpsc::Sender<Result<(), String>>,
     stop_rx: mpsc::Receiver<()>,
 ) {
-    let health = Arc::new(CaptureHealth::default());
-    health.reset(clock.now_ms());
+    let mut health = Arc::new(CaptureHealth::new(clock.now_ms()));
+    if let Ok(mut s) = state.lock() {
+        *s = SourceState::Running;
+    }
     let first = match open_stream(src, &device_name, clock, &queue, &state, &health) {
         Ok(o) => o,
         Err(e) => {
@@ -521,9 +576,6 @@ fn run_capture(
             return;
         }
     };
-    if let Ok(mut s) = state.lock() {
-        *s = SourceState::Running;
-    }
     let _ = start_tx.send(Ok(()));
 
     let loopback = src == SourceId::Others;
@@ -537,18 +589,19 @@ fn run_capture(
         }
         let now = clock.now_ms();
         let reopen = if cur.is_some() {
+            watch.confirm_capture(&health, &queue, &state);
             match watch.check(now, &health, loopback) {
                 StallAction::None => None,
                 StallAction::LogStall => {
-                    stall_log(src, now, 0, false, false);
+                    stall_log(src, now, now.saturating_sub(health.last_cb_ms.load(Ordering::Acquire)), false, false);
                     None
                 }
                 StallAction::Reopen { stalled_ms, device_changed } => {
                     stall_log(src, now, stalled_ms, device_changed, true);
-                    // The stream delivered nothing for `stalled_ms`: make that explicit.
-                    if stalled_ms >= super::clock::RESYNC_THRESHOLD_MS {
-                        queue.note_stall(now.saturating_sub(stalled_ms), stalled_ms);
+                    if watch.outage_start.is_none() {
+                        note_glitch(&state);
                     }
+                    watch.begin_recovery(now.saturating_sub(stalled_ms));
                     if let Some(old) = cur.take() {
                         drop(old.stream);
                         if let Ok(mut g) = old.pipe.lock() {
@@ -564,15 +617,13 @@ fn run_capture(
             None
         };
         if reopen.is_some() {
+            // The new callback can run during play(). Give it fresh health before opening.
+            health = Arc::new(CaptureHealth::new(clock.now_ms()));
             match open_stream(src, &device_name, clock, &queue, &state, &health) {
-                Ok(o) => {
-                    health.reset(clock.now_ms());
-                    clear_degraded(&state);
-                    cur = Some(o);
-                }
+                Ok(o) => cur = Some(o),
                 Err(e) => {
                     crate::hotkey_hook::debug_log(|| format!("{} reopen failed: {e}", src.as_str()));
-                    retry_at = now + REOPEN_RETRY_MS;
+                    retry_at = clock.now_ms() + REOPEN_RETRY_MS;
                 }
             }
         }
@@ -582,13 +633,16 @@ fn run_capture(
         if let Ok(mut g) = o.pipe.lock() {
             g.flush();
         }
+        watch.confirm_capture(&health, &queue, &state);
     }
+    watch.finish_outage(clock.now_ms(), &queue);
 }
 
 fn stall_log(src: SourceId, now_ms: u64, stalled_ms: u64, device_changed: bool, reopening: bool) {
     let msg = format!(
-        "conversation: {} stream stall {stalled_ms} ms at {now_ms} ms (device_changed={device_changed}, audible audio before stall); {}",
+        "conversation: {} stream stall {stalled_ms} ms at {now_ms} ms ({}); {}",
         src.as_str(),
+        if device_changed { "playback device changed" } else { "callback stopped after audible audio" },
         if reopening { "reopening" } else { "no action for microphone" }
     );
     eprintln!("LocalDictate: {msg}");
@@ -737,7 +791,7 @@ mod tests {
 
     fn health(last_cb: u64, energy: bool) -> CaptureHealth {
         let h = CaptureHealth::default();
-        h.on_callback(last_cb, energy);
+        h.on_callback(last_cb, last_cb, energy);
         h
     }
 
@@ -751,6 +805,31 @@ mod tests {
             w.check(296_000, &h, true),
             StallAction::Reopen { stalled_ms: 15_100, device_changed: false }
         );
+    }
+
+    #[test]
+    fn xrun_after_audible_loopback_reopens_and_accounts_for_outage_until_audio_resumes() {
+        let mut watch = StallWatch::default();
+        let old = CaptureHealth::default();
+        let state = Arc::new(Mutex::new(SourceState::Running));
+        let queue = BoundedAudioQueue::new(1);
+        old.on_callback(280_900, 280_890, has_energy(&[0.01; 160]));
+        note_glitch(&state);
+        old.flag_xrun();
+        old.on_callback(280_910, 280_900, has_energy(&[0.0; 160]));
+        assert_eq!(watch.check(295_910, &old, true), StallAction::None);
+        let StallAction::Reopen { stalled_ms, device_changed: false } = watch.check(296_000, &old, true)
+        else { panic!("a zero block after an xrun must not hide the stall") };
+        watch.begin_recovery(296_000 - stalled_ms);
+        let retry = CaptureHealth::new(298_000);
+        watch.confirm_capture(&retry, &queue, &state);
+        assert!(queue.stats().stalls.is_empty(), "no audio has resumed yet");
+        assert!(matches!(*state.lock().unwrap(), SourceState::Degraded { .. }));
+        retry.on_callback(298_110, 298_100, true);
+        watch.confirm_capture(&retry, &queue, &state);
+        watch.confirm_capture(&retry, &queue, &state);
+        assert_eq!(queue.stats().stalls, [(280_910, 17_190)]);
+        assert_eq!(*state.lock().unwrap(), SourceState::Running);
     }
 
     #[test]
@@ -774,7 +853,7 @@ mod tests {
         let mut w = StallWatch::default();
         let h = health(0, true);
         assert!(matches!(w.check(20_000, &h, true), StallAction::Reopen { .. }));
-        h.reset(20_000);
+        let h = CaptureHealth::new(20_000);
         assert_eq!(w.check(30_000, &h, true), StallAction::None);
     }
 
@@ -785,7 +864,7 @@ mod tests {
         h.flag_device_changed();
         assert_eq!(w.check(20_000, &h, false), StallAction::LogStall);
         assert_eq!(w.check(21_000, &h, false), StallAction::None);
-        h.on_callback(22_000, true);
+        h.on_callback(22_000, 22_000, true);
         assert_eq!(w.check(22_500, &h, false), StallAction::None);
         assert_eq!(w.check(40_000, &h, false), StallAction::LogStall);
     }

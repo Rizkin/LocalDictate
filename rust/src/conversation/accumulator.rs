@@ -95,7 +95,7 @@ impl TranscriptAccumulator {
     pub fn record_stall_gaps(&mut self, src: SourceId, stalls: &[(u64, u64)]) {
         let seen = self.stalls_seen[ix(src)];
         for &(at, len) in stalls.iter().skip(seen) {
-            self.gaps.push(Gap { src, at_ms: at, len_ms: len, cause: "capture stalled: stream reopened".into() });
+            self.gaps.push(Gap { src, at_ms: at, len_ms: len, cause: "capture stalled".into() });
         }
         self.stalls_seen[ix(src)] = stalls.len();
     }
