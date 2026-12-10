@@ -37,6 +37,7 @@ pub struct TranscriptAccumulator {
     pub monotonic_fixes: u32,
     pub recycles_seen: u32,
     pub fatal: Option<String>,
+    pub warnings: Vec<String>,
 }
 
 impl TranscriptAccumulator {
@@ -69,6 +70,7 @@ impl TranscriptAccumulator {
                 }
             }
             BackendEvent::Gap { src, at_ms, len_ms, cause } => self.gaps.push(Gap { src, at_ms, len_ms, cause }),
+            BackendEvent::Warning(w) => self.warnings.push(w),
             BackendEvent::Fatal(e) => self.fatal = Some(e),
         }
     }

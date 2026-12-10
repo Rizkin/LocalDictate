@@ -11,6 +11,7 @@ mod gates;
 pub mod queue;
 pub mod resample;
 pub mod sysmem;
+pub mod watchdog;
 
 pub use capture::{CaptureConfig, CpalProvider, SourceState};
 pub use controller::{ConvState, ConversationController, ConversationStats};

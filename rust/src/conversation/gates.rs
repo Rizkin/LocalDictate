@@ -6,7 +6,8 @@
 
 use super::accumulator::{content_word_crosstalk, TranscriptAccumulator};
 use super::backend::{BackendEvent, TranscriptionBackend};
-use super::backend_inproc::{InProcBackend, InProcConfig};
+use super::backend::RecycleReason;
+use super::backend_inproc::{Engine, InProcBackend, InProcConfig, MoonshineEngine};
 use super::queue::SourceId;
 use super::resample::{Resampler, StreamingFirResampler};
 use super::sysmem;
@@ -288,4 +289,266 @@ fn gate_m2_resampler_eval() {
     let avg = deltas.iter().sum::<f64>() / deltas.len() as f64;
     log.line(format!("ASR average recall delta (fir - linear) = {avg:+.4}; FIR default if avg > -0.03"));
     log.line(format!("DECISION {}", if avg > -0.03 { "KEEP StreamingFirResampler as default" } else { "FALL BACK to LinearResampler as default" }));
+}
+
+fn cycled(x: &[f32], total: usize) -> Vec<f32> {
+    (0..total).map(|i| x[i % x.len()]).collect()
+}
+
+/// 90 s paced dual-stream ingest: PrivateUsage growth with return_audio_data=false vs default.
+/// AB_MODE=false|true selects the option (run each in its own process).
+#[test]
+#[ignore]
+fn gate_m3_return_audio_ab() {
+    let mode = std::env::var("AB_MODE").unwrap_or_else(|_| "false".into());
+    let mut log = Log::new("m3_return_audio_ab.txt");
+    log.line(format!("== M3 return_audio_data A/B: return_audio_data={mode} (identify_speakers=false in both) =="));
+    if !ram_ok(&mut log, "pre") {
+        return;
+    }
+    let secs = 90usize;
+    let me = cycled(&clip_16k("beckett"), secs * 16_000);
+    let ot = cycled(&clip_16k("endgame_nagg_nell"), secs * 16_000);
+    let api = std::sync::Arc::new(crate::moonshine::MoonshineApi::load().expect("dll"));
+    let opts: Vec<(&str, &str)> = if mode == "true" {
+        vec![("identify_speakers", "false")]
+    } else {
+        vec![("return_audio_data", "false"), ("identify_speakers", "false")]
+    };
+    let mut eng = MoonshineEngine::open_with(api, &model_dir(), 4, &opts).expect("open");
+    let t0 = Instant::now();
+    let mut samples: Vec<(f64, f64)> = Vec::new();
+    let mut lines = Vec::new();
+    for i in 0..secs * 10 {
+        let target = Duration::from_millis(i as u64 * 100);
+        if let Some(w) = target.checked_sub(t0.elapsed()) {
+            std::thread::sleep(w);
+        }
+        eng.feed(SourceId::Me, &me[i * 1600..(i + 1) * 1600]).unwrap();
+        eng.feed(SourceId::Others, &ot[i * 1600..(i + 1) * 1600]).unwrap();
+        if i % 4 == 3 {
+            lines.clear();
+            eng.poll(SourceId::Me, false, &mut lines).unwrap();
+            eng.poll(SourceId::Others, false, &mut lines).unwrap();
+        }
+        if i % 100 == 0 {
+            let mb = sysmem::private_bytes() as f64 / 1048576.0;
+            samples.push((i as f64 / 10.0, mb));
+            log.line(format!("MEM t_s={:.0} private_mb={mb:.1} avail_mb={}", i as f64 / 10.0, sysmem::available_phys_bytes() / sysmem::MIB));
+            if !ram_ok(&mut log, "loop") {
+                eng.close();
+                return;
+            }
+        }
+    }
+    let end = sysmem::private_bytes() as f64 / 1048576.0;
+    samples.push((secs as f64, end));
+    eng.close();
+    let after_free = sysmem::private_bytes() as f64 / 1048576.0;
+    // Slope from t=10 s (post warm-up) to the end.
+    let (t_a, m_a) = samples.iter().find(|(t, _)| *t >= 10.0).copied().unwrap();
+    let slope = (end - m_a) / (secs as f64 - t_a);
+    log.line(format!("RESULT return_audio_data={mode} start_mb={:.1} at10s_mb={m_a:.1} end_mb={end:.1} slope_mb_per_s={slope:.3} total_growth_mb={:.1} after_free_mb={after_free:.1}", samples[0].1, end - samples[0].1));
+}
+
+fn edit_distance(a: &[String], b: &[String]) -> usize {
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    for i in 1..=a.len() {
+        let mut cur = vec![i; b.len() + 1];
+        for j in 1..=b.len() {
+            cur[j] = (prev[j] + 1).min(cur[j - 1] + 1).min(prev[j - 1] + usize::from(a[i - 1] != b[j - 1]));
+        }
+        prev = cur;
+    }
+    prev[b.len()]
+}
+
+fn pct(sorted: &[f64], p: f64) -> f64 {
+    if sorted.is_empty() {
+        return 0.0;
+    }
+    sorted[((sorted.len() as f64 - 1.0) * p).round() as usize]
+}
+
+/// Decisive gate: 5 real-time-paced cycles in ONE process with silence-gated full-handle recycles.
+#[test]
+#[ignore]
+fn gate_m3_5cycle() {
+    const CYCLE_S: usize = 120;
+    const CYCLES: usize = 5;
+    const TOTAL_S: usize = CYCLE_S * CYCLES + 40;
+    let mut log = Log::new("m3_5cycle.txt");
+    log.line("== M3 5-cycle real-time paced gate (beckett on Me, endgame on Others, recycle every 120 s) ==");
+    if !ram_ok(&mut log, "pre") {
+        return;
+    }
+    let total = TOTAL_S * 16_000;
+    let mut me = cycled(&clip_16k("beckett"), total);
+    let mut ot = cycled(&clip_16k("endgame_nagg_nell"), total);
+    // 1.5 s of digital silence on both sources, 5 s after every recycle request point.
+    for k in 0..=CYCLES {
+        let s = (CYCLE_S * k + 5) * 16_000;
+        for x in [&mut me, &mut ot] {
+            for v in x[s..(s + 24_000).min(total)].iter_mut() {
+                *v = 0.0;
+            }
+        }
+    }
+    let cfg = InProcConfig {
+        recycle_after: None,
+        watchdog: None,
+        quiet_wait_cap: Duration::from_secs(30),
+        ..Default::default()
+    };
+    let mut b = InProcBackend::moonshine(model_dir(), 4, cfg);
+    let t_open = Instant::now();
+    b.start(&[SourceId::Me, SourceId::Others]).expect("start");
+    log.line(format!("INITIAL_OPEN ms={} private_mb={:.1}", t_open.elapsed().as_millis(), sysmem::private_bytes() as f64 / 1048576.0));
+    let t0 = Instant::now();
+    let blocks = TOTAL_S * 10;
+    let mut events: Vec<(BackendEvent, f64)> = Vec::new();
+    let mut peaks = vec![0u64; CYCLES + 2];
+    let mut cycle_wall = vec![0f64; CYCLES + 1];
+    let mut rxs = Vec::new();
+    let mut aborted = false;
+    for i in 0..blocks {
+        let target = Duration::from_millis(i as u64 * 100);
+        if let Some(w) = target.checked_sub(t0.elapsed()) {
+            std::thread::sleep(w);
+        }
+        if i > 0 && i % (CYCLE_S * 10) == 0 && i / (CYCLE_S * 10) <= CYCLES {
+            let k = i / (CYCLE_S * 10);
+            cycle_wall[k] = t0.elapsed().as_secs_f64();
+            rxs.push(b.request_recycle(RecycleReason::Manual).expect("request"));
+            log.line(format!("RECYCLE_REQUEST k={k} t_s={:.1}", cycle_wall[k]));
+        }
+        let t_ms = i as u64 * 100;
+        b.feed(SourceId::Me, &me[i * 1600..(i + 1) * 1600], t_ms).unwrap();
+        b.feed(SourceId::Others, &ot[i * 1600..(i + 1) * 1600], t_ms).unwrap();
+        let mut v = Vec::new();
+        b.poll(&mut v);
+        let now = t0.elapsed().as_secs_f64();
+        events.extend(v.into_iter().map(|e| (e, now)));
+        if i % 10 == 0 {
+            let cyc = (i / (CYCLE_S * 10)).min(CYCLES);
+            peaks[cyc] = peaks[cyc].max(sysmem::private_bytes());
+        }
+        if i % 100 == 0 {
+            log.line(format!("MEM t_s={} private_mb={:.1} avail_mb={} inbox_depth={}", i / 10, sysmem::private_bytes() as f64 / 1048576.0, sysmem::available_phys_bytes() / sysmem::MIB, b.inbox_depth_blocks()));
+            if !ram_ok(&mut log, "loop") {
+                aborted = true;
+                break;
+            }
+        }
+    }
+    let mut reports = Vec::new();
+    for rx in &rxs {
+        match rx.recv_timeout(Duration::from_secs(60)) {
+            Ok(r) => reports.push(r),
+            Err(_) => reports.push(Err(super::backend::BackendError::Other("no report".into()))),
+        }
+    }
+    let wall_total = t0.elapsed().as_secs_f64();
+    let records = b.recycle_records();
+    let dropped: u64 = [SourceId::Me, SourceId::Others].iter().map(|s| b.inbox_stats(*s).dropped_blocks).sum();
+    let max_depth = b.max_inbox_depth_blocks();
+    b.stop().expect("stop");
+    let mut tail = Vec::new();
+    b.poll(&mut tail);
+    events.extend(tail.into_iter().map(|e| (e, wall_total)));
+    let mut acc = TranscriptAccumulator::new();
+    acc.apply_all(events.iter().map(|(e, _)| e.clone()));
+    log.line(format!("PRIVATE_AFTER_STOP_MB {:.1}", sysmem::private_bytes() as f64 / 1048576.0));
+
+    // pacing validity
+    let mut pacing_ok = true;
+    for k in 1..=CYCLES {
+        let w = if k == 1 { cycle_wall[1] } else { cycle_wall[k] - cycle_wall[k - 1] };
+        let ok = w >= 0.95 * CYCLE_S as f64 && w <= 1.25 * CYCLE_S as f64;
+        pacing_ok &= ok;
+        log.line(format!("PACING cycle={k} audio_s={CYCLE_S} wall_s={w:.2} ok={ok}"));
+    }
+    // lag per cycle: wall when a Final reached us minus when its audio finished (paced clock)
+    for k in 1..=CYCLES {
+        let (lo, hi) = (((k - 1) * CYCLE_S * 1000) as u64, (k * CYCLE_S * 1000) as u64);
+        let mut lags: Vec<f64> = events
+            .iter()
+            .filter_map(|(e, w)| match e {
+                BackendEvent::Final { end_ms, .. } if *end_ms >= lo && *end_ms < hi => Some((w * 1000.0 - *end_ms as f64).max(0.0)),
+                _ => None,
+            })
+            .collect();
+        lags.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let r = records.get(k - 1);
+        let mb = |v: u64| v as f64 / 1048576.0;
+        log.line(format!(
+            "CYCLE {k}: pre_recycle_peak_mb={:.1} trough_after_free_mb={:.1} post_open_mb={:.1} blackout_ms={} catchup_ms={} max_queue_depth_blocks={} forced_cut={} attempts={} lag_ms median={:.0} p95={:.0} max={:.0} (n={})",
+            mb(peaks[k - 1]),
+            r.map_or(0.0, |r| mb(r.trough_bytes)),
+            r.map_or(0.0, |r| mb(r.post_open_bytes)),
+            r.map_or(0, |r| r.blackout_ms),
+            r.map_or(0, |r| r.catchup_ms),
+            r.map_or(0, |r| r.max_depth_blocks),
+            r.map_or(false, |r| r.forced_cut),
+            r.map_or(0, |r| r.attempts),
+            pct(&lags, 0.5), pct(&lags, 0.95), lags.last().copied().unwrap_or(0.0), lags.len()
+        ));
+    }
+    log.line(format!("TOTALS dropped_blocks={dropped} max_inbox_depth_blocks={max_depth} recycles_done={} aborted={aborted} wall_s={wall_total:.1} warnings={:?} fatal={:?}", records.len(), acc.warnings, acc.fatal));
+
+    // continuous control on identical audio (unpaced, no recycle)
+    log.line("-- control: same audio, one continuous handle, no recycle --");
+    let ctrl = if aborted || !ram_ok(&mut log, "control") { None } else { Some(run_session(Some(&me), Some(&ot))) };
+    if let Some(c) = &ctrl {
+        for src in [SourceId::Me, SourceId::Others] {
+            let cw = words(&c.acc.text_for(src));
+            let rw = words(&acc.text_for(src));
+            let all = edit_distance(&cw, &rw);
+            // boundary windows: lines starting within [t-5 s, t+10 s] of each recycle point
+            let (mut be, mut bn) = (0usize, 0usize);
+            for k in 1..=CYCLES {
+                let (lo, hi) = ((k * CYCLE_S * 1000 - 5000) as u64, (k * CYCLE_S * 1000 + 10_000) as u64);
+                let pick = |a: &TranscriptAccumulator| words(&a.lines().iter().filter(|l| l.src == src && l.start_ms >= lo && l.start_ms < hi).map(|l| l.text.as_str()).collect::<Vec<_>>().join(" "));
+                let (cb, rb) = (pick(&c.acc), pick(&acc));
+                be += edit_distance(&cb, &rb);
+                bn += cb.len();
+            }
+            log.line(format!("PARITY src={} control_words={} recycled_words={} edit={all} ({:.2}%) boundary_edit={be}/{bn} ({:.2}%)", src.as_str(), cw.len(), rw.len(), 100.0 * all as f64 / cw.len().max(1) as f64, 100.0 * be as f64 / bn.max(1) as f64));
+        }
+    }
+
+    // --- R03 section 1 switching criteria (A -> B) ---
+    let mb = |v: u64| v as f64 / 1048576.0;
+    let tr: Vec<f64> = records.iter().map(|r| mb(r.trough_bytes)).collect();
+    let mut escalate = Vec::new();
+    if tr.len() == CYCLES {
+        let g = tr[4] - tr[1];
+        let max_step = (2..5).map(|i| tr[i] - tr[i - 1]).fold(f64::MIN, f64::max);
+        log.line(format!("GATE1 trough growth cycles 2-5: t5-t2={g:+.1} MB, max consecutive step={max_step:+.1} MB (limit < 20) => {}", if g < 20.0 && max_step < 20.0 { "PASS" } else { "ESCALATE TO B" }));
+        if !(g < 20.0 && max_step < 20.0) {
+            escalate.push(1);
+        }
+        let d = tr[4] - tr[0];
+        log.line(format!("GATE4 post-free cycle5 - cycle1 = {d:+.1} MB (limit <= 60) => {}", if d <= 60.0 { "PASS" } else { "ESCALATE TO B" }));
+        if d > 60.0 {
+            escalate.push(4);
+        }
+    } else {
+        log.line(format!("GATE1/GATE4 INCOMPLETE: only {} recycles recorded", tr.len()));
+        escalate.push(1);
+    }
+    let fails = acc.warnings.iter().filter(|w| w.contains("reload failed")).count() + usize::from(acc.fatal.is_some()) + reports.iter().filter(|r| r.is_err()).count();
+    log.line(format!("GATE2 reload failures/crashes = {fails} (limit 0) => {}", if fails == 0 { "PASS" } else { "ESCALATE TO B" }));
+    if fails > 0 {
+        escalate.push(2);
+    }
+    let worst_b = records.iter().map(|r| r.blackout_ms).max().unwrap_or(0);
+    let worst_c = records.iter().map(|r| r.catchup_ms).max().unwrap_or(0);
+    let g3 = worst_b <= 5000 && worst_c <= 15_000 && records.len() == CYCLES;
+    log.line(format!("GATE3 worst blackout={worst_b} ms (<= 5000), worst catch-up={worst_c} ms (<= 15000) => {}", if g3 { "PASS" } else { "ESCALATE TO B" }));
+    if !g3 {
+        escalate.push(3);
+    }
+    log.line(format!("PACING_VALID {pacing_ok}"));
+    log.line(format!("VERDICT {}", if escalate.is_empty() && pacing_ok { "CANDIDATE A PASS".to_string() } else { format!("ESCALATE TO B (gates {escalate:?}, pacing_ok={pacing_ok})") }));
 }

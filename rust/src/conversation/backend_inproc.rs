@@ -6,11 +6,13 @@
 use super::backend::*;
 use super::queue::{AudioBlock, BoundedAudioQueue, QueueStats, SourceId, DEFAULT_CAPACITY_BLOCKS};
 use super::sysmem;
+use super::watchdog::{Watchdog, WatchdogConfig};
 use crate::moonshine::{extract_transcript_text_lines, MoonshineApi};
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::Mutex;
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -143,22 +145,59 @@ pub struct InProcConfig {
     pub poll_every_blocks: usize,
     /// Stop: drain at most this much wall time of backlog, then record the rest as a gap.
     pub drain_cap: Duration,
+    /// Timer recycle becomes eligible this long after the handle opened (None = no timer).
+    pub recycle_after: Option<Duration>,
+    /// A requested recycle waits this long for a quiet window, then cuts anyway.
+    pub quiet_wait_cap: Duration,
+    pub quiet_rms: f32,
+    pub quiet_window_ms: u64,
+    pub reload_retry_delay: Duration,
+    /// Memory watchdog (None = off).
+    pub watchdog: Option<WatchdogConfig>,
 }
 
 impl Default for InProcConfig {
     fn default() -> Self {
-        Self { poll_every_blocks: 4, drain_cap: Duration::from_secs(20) }
+        Self {
+            poll_every_blocks: 4,
+            drain_cap: Duration::from_secs(20),
+            recycle_after: Some(Duration::from_secs(120)),
+            quiet_wait_cap: Duration::from_secs(180),
+            quiet_rms: 0.01,
+            quiet_window_ms: 300,
+            reload_retry_delay: Duration::from_secs(2),
+            watchdog: Some(WatchdogConfig::default()),
+        }
     }
 }
 
+pub type RecycleReply = Sender<Result<RecycleReport, BackendError>>;
+
 enum Cmd {
     Stop,
+    Recycle { reason: RecycleReason, reply: RecycleReply },
+}
+
+/// What one recycle looked like (memory columns are PrivateUsage bytes).
+#[derive(Debug, Clone)]
+pub struct RecycleRecord {
+    pub reason: RecycleReason,
+    pub forced_cut: bool,
+    pub attempts: u32,
+    /// Right after `free_transcriber`.
+    pub trough_bytes: u64,
+    /// Right after `Model::open` + streams created.
+    pub post_open_bytes: u64,
+    pub blackout_ms: u64,
+    pub catchup_ms: u64,
+    pub max_depth_blocks: usize,
 }
 
 struct Shared {
     inbox: [Arc<BoundedAudioQueue>; 2],
     max_depth: AtomicUsize,
     alive: AtomicBool,
+    records: Mutex<Vec<RecycleRecord>>,
 }
 
 pub struct InProcBackend {
@@ -181,6 +220,7 @@ impl InProcBackend {
             ],
             max_depth: AtomicUsize::new(0),
             alive: AtomicBool::new(false),
+            records: Mutex::new(Vec::new()),
         });
         let (tx, rx) = mpsc::channel();
         Self {
@@ -206,6 +246,18 @@ impl InProcBackend {
 
     pub fn inbox_depth_blocks(&self) -> usize {
         self.shared.inbox.iter().map(|q| q.depth_blocks()).sum()
+    }
+
+    pub fn recycle_records(&self) -> Vec<RecycleRecord> {
+        self.shared.records.lock().map(|g| g.clone()).unwrap_or_default()
+    }
+
+    /// Non-blocking recycle request; the report arrives once catch-up is done.
+    pub fn request_recycle(&self, reason: RecycleReason) -> Result<Receiver<Result<RecycleReport, BackendError>>, BackendError> {
+        let tx = self.cmd_tx.as_ref().ok_or(BackendError::NotStarted)?;
+        let (reply, rx) = mpsc::channel();
+        tx.send(Cmd::Recycle { reason, reply }).map_err(|_| BackendError::Stopped)?;
+        Ok(rx)
     }
 
     pub fn max_inbox_depth_blocks(&self) -> usize {
@@ -274,8 +326,10 @@ impl TranscriptionBackend for InProcBackend {
         }
     }
 
-    fn recycle(&mut self, _reason: RecycleReason) -> Result<RecycleReport, BackendError> {
-        Err(BackendError::Unsupported("recycle"))
+    fn recycle(&mut self, reason: RecycleReason) -> Result<RecycleReport, BackendError> {
+        let rx = self.request_recycle(reason)?;
+        let cap = self.cfg.quiet_wait_cap + Duration::from_secs(120);
+        rx.recv_timeout(cap).map_err(|_| BackendError::Other("recycle timed out".into()))?
     }
 
     fn private_bytes(&self) -> u64 {
@@ -312,11 +366,64 @@ struct Worker {
     engine: Option<Box<dyn Engine>>,
     tracks: [Track; 2],
     since_poll: [usize; 2],
+    quiet_ms: [u64; 2],
+    last_block_at: [Option<Instant>; 2],
+    opened_at: Instant,
+    pending: Option<Pending>,
+    active: Option<Active>,
+    wd: Option<Watchdog>,
+    wd_baseline_pending: bool,
+    epoch: Instant,
+    last_wd_tick: Instant,
+    last_warn: Option<Instant>,
+    slice_blocks: usize,
+    slice_start: Instant,
+}
+
+struct Pending {
+    reason: RecycleReason,
+    since: Instant,
+    reply: Option<RecycleReply>,
+}
+
+struct Active {
+    reason: RecycleReason,
+    t_start: Instant,
+    forced: bool,
+    attempts: u32,
+    trough: u64,
+    post_open: u64,
+    blackout_ms: Option<u64>,
+    catchup_start: Option<Instant>,
+    max_depth: usize,
+    reply: Option<RecycleReply>,
 }
 
 impl Worker {
     fn new(factory: EngineFactory, cfg: InProcConfig, shared: Arc<Shared>, evt_tx: Sender<BackendEvent>) -> Self {
-        Self { factory, cfg, shared, evt_tx, engine: None, tracks: Default::default(), since_poll: [0; 2] }
+        let now = Instant::now();
+        let wd = cfg.watchdog.map(Watchdog::new);
+        Self {
+            factory,
+            cfg,
+            shared,
+            evt_tx,
+            engine: None,
+            tracks: Default::default(),
+            since_poll: [0; 2],
+            quiet_ms: [0; 2],
+            last_block_at: [None; 2],
+            opened_at: now,
+            pending: None,
+            active: None,
+            wd,
+            wd_baseline_pending: true,
+            epoch: now,
+            last_wd_tick: now,
+            last_warn: None,
+            slice_blocks: 0,
+            slice_start: now,
+        }
     }
 
     fn emit(&self, e: BackendEvent) {
@@ -330,6 +437,10 @@ impl Worker {
             t.reset_stream();
         }
         self.since_poll = [0; 2];
+        self.quiet_ms = [0; 2];
+        self.last_block_at = [None; 2];
+        self.opened_at = Instant::now();
+        self.wd_baseline_pending = true;
         Ok(())
     }
 
@@ -338,6 +449,19 @@ impl Worker {
         self.tracks[i].map.note_block(b.session_ms, b.samples.len());
         let eng = self.engine.as_mut().ok_or("engine closed")?;
         eng.feed(b.src, &b.samples)?;
+        let rms = (b.samples.iter().map(|v| v * v).sum::<f32>() / b.samples.len().max(1) as f32).sqrt();
+        let dur = b.samples.len() as u64 * 1000 / 16_000;
+        if rms < self.cfg.quiet_rms {
+            self.quiet_ms[i] += dur;
+        } else {
+            self.quiet_ms[i] = 0;
+        }
+        self.last_block_at[i] = Some(Instant::now());
+        if let Some(a) = self.active.as_mut() {
+            if a.blackout_ms.is_none() {
+                a.blackout_ms = Some(a.t_start.elapsed().as_millis() as u64);
+            }
+        }
         self.since_poll[i] += 1;
         if self.since_poll[i] >= self.cfg.poll_every_blocks.max(1) {
             self.since_poll[i] = 0;
@@ -380,13 +504,212 @@ impl Worker {
         self.shared.max_depth.fetch_max(d, Ordering::Relaxed);
     }
 
+    fn max_depth_now(&self) -> usize {
+        self.shared.inbox.iter().map(|q| q.depth_blocks()).max().unwrap_or(0)
+    }
+
+    fn request(&mut self, reason: RecycleReason, reply: Option<RecycleReply>) {
+        if self.pending.is_some() || self.active.is_some() {
+            if let Some(r) = reply {
+                let _ = r.send(Err(BackendError::Other("recycle already pending".into())));
+            }
+            return;
+        }
+        self.emit(BackendEvent::Recycling { phase: RecyclePhase::Requested });
+        self.pending = Some(Pending { reason, since: Instant::now(), reply });
+    }
+
+    fn warn_once(&mut self, msg: String) {
+        if self.last_warn.map_or(true, |t| t.elapsed() >= Duration::from_secs(30)) {
+            self.last_warn = Some(Instant::now());
+            self.emit(BackendEvent::Warning(msg));
+        }
+    }
+
+    fn tick_timers(&mut self) {
+        if let Some(d) = self.cfg.recycle_after {
+            if self.pending.is_none() && self.active.is_none() && self.opened_at.elapsed() >= d {
+                self.request(RecycleReason::Timer, None);
+            }
+        }
+        if self.wd.is_none() || self.last_wd_tick.elapsed() < Duration::from_secs(1) {
+            return;
+        }
+        self.last_wd_tick = Instant::now();
+        let now_ms = self.epoch.elapsed().as_millis() as u64;
+        let fed = self.tracks.iter().map(|t| t.map.fed_ms()).max().unwrap_or(0);
+        let private = sysmem::private_bytes();
+        let avail = sysmem::available_phys_bytes();
+        let baseline_due = self.wd_baseline_pending && fed >= 10_000;
+        let mut warnings = Vec::new();
+        let mut want_recycle = false;
+        if let Some(wd) = self.wd.as_mut() {
+            if baseline_due {
+                wd.set_baseline(private);
+            }
+            let d = wd.tick(now_ms, private, avail);
+            if d.warn_low_ram {
+                warnings.push(format!("low system memory: {} MiB available", avail / sysmem::MIB));
+            }
+            if d.deferred_low_ram {
+                warnings.push("memory recycle deferred: system RAM below 1.0 GiB".to_string());
+            }
+            if d.suggest_pause {
+                warnings.push("system RAM below 1.0 GiB for over 30 s: pause capture suggested".to_string());
+            }
+            want_recycle = d.request_recycle;
+        }
+        if baseline_due {
+            self.wd_baseline_pending = false;
+        }
+        for w in warnings {
+            self.warn_once(w);
+        }
+        if want_recycle {
+            self.request(RecycleReason::Watchdog, None);
+        }
+    }
+
+    fn quiet_ok(&self) -> bool {
+        let win = self.cfg.quiet_window_ms;
+        (0..2).all(|i| {
+            self.quiet_ms[i] >= win
+                || match self.last_block_at[i] {
+                    None => true,
+                    // Source stopped delivering (loopback during system silence).
+                    Some(t) => t.elapsed().as_millis() as u64 >= win && self.shared.inbox[i].depth_blocks() == 0,
+                }
+        })
+    }
+
+    /// Returns false if the worker must exit (fatal).
+    fn maybe_cut(&mut self) -> bool {
+        let Some(p) = self.pending.as_ref() else { return true };
+        let quiet = self.quiet_ok();
+        if !quiet && p.since.elapsed() < self.cfg.quiet_wait_cap {
+            return true;
+        }
+        let p = self.pending.take().unwrap();
+        self.do_recycle(p.reason, !quiet, p.reply)
+    }
+
+    fn do_recycle(&mut self, reason: RecycleReason, forced: bool, reply: Option<RecycleReply>) -> bool {
+        let t_start = Instant::now();
+        let now_ms = self.epoch.elapsed().as_millis() as u64;
+        if let Some(wd) = self.wd.as_mut() {
+            wd.on_recycle_started(now_ms);
+        }
+        self.emit(BackendEvent::Recycling { phase: RecyclePhase::Draining });
+        for s in SRCS {
+            if let Err(e) = self.poll_src(s, true) {
+                self.emit(BackendEvent::Warning(format!("finalize {} before recycle: {e}", s.as_str())));
+            }
+        }
+        if let Some(mut e) = self.engine.take() {
+            e.close(); // free_stream x2 (already freed by finalize) + free_transcriber
+        }
+        let trough = sysmem::private_bytes();
+        self.emit(BackendEvent::Recycling { phase: RecyclePhase::Freed });
+        self.emit(BackendEvent::Recycling { phase: RecyclePhase::Reloading });
+        let mut attempts = 0u32;
+        loop {
+            attempts += 1;
+            match self.open_engine() {
+                Ok(()) => break,
+                Err(e) if attempts < 2 => {
+                    self.emit(BackendEvent::Warning(format!("model reload failed ({e}); retrying")));
+                    thread::sleep(self.cfg.reload_retry_delay);
+                }
+                Err(e) => {
+                    self.emit(BackendEvent::Fatal(format!("model reload failed after retry: {e}")));
+                    if let Some(r) = reply {
+                        let _ = r.send(Err(BackendError::Load(e)));
+                    }
+                    self.shared.alive.store(false, Ordering::SeqCst);
+                    self.record_tail_gap(None);
+                    return false;
+                }
+            }
+        }
+        let post_open = sysmem::private_bytes();
+        self.emit(BackendEvent::Recycling { phase: RecyclePhase::Resumed });
+        self.active = Some(Active {
+            reason,
+            t_start,
+            forced,
+            attempts,
+            trough,
+            post_open,
+            blackout_ms: None,
+            catchup_start: Some(Instant::now()),
+            max_depth: self.max_depth_now(),
+            reply,
+        });
+        self.emit(BackendEvent::Recycling { phase: RecyclePhase::CatchingUp });
+        self.slice_blocks = 0;
+        self.slice_start = Instant::now();
+        true
+    }
+
+    /// Duty-cap and completion bookkeeping after each fed block while catching up.
+    fn after_block(&mut self) {
+        let depth = self.max_depth_now();
+        let Some(a) = self.active.as_mut() else { return };
+        a.max_depth = a.max_depth.max(depth);
+        if a.blackout_ms.is_none() {
+            return;
+        }
+        if depth < 10 {
+            self.finish_active();
+            return;
+        }
+        // 2:1 duty cap: yield half the time spent feeding each 1 s slice.
+        self.slice_blocks += 1;
+        if self.slice_blocks >= 10 {
+            let work = self.slice_start.elapsed();
+            thread::sleep(work / 2);
+            self.slice_blocks = 0;
+            self.slice_start = Instant::now();
+        }
+    }
+
+    fn finish_active(&mut self) {
+        let Some(a) = self.active.take() else { return };
+        let catchup_ms = a.catchup_start.map_or(0, |t| t.elapsed().as_millis() as u64);
+        let rec = RecycleRecord {
+            reason: a.reason,
+            forced_cut: a.forced,
+            attempts: a.attempts,
+            trough_bytes: a.trough,
+            post_open_bytes: a.post_open,
+            blackout_ms: a.blackout_ms.unwrap_or(0),
+            catchup_ms,
+            max_depth_blocks: a.max_depth,
+        };
+        if let Ok(mut g) = self.shared.records.lock() {
+            g.push(rec.clone());
+        }
+        self.emit(BackendEvent::Recycling { phase: RecyclePhase::Done });
+        if let Some(r) = a.reply {
+            let _ = r.send(Ok(RecycleReport {
+                reason: a.reason,
+                blackout_ms: rec.blackout_ms,
+                catchup_ms,
+                forced_cut: a.forced,
+                reload_attempts: a.attempts,
+            }));
+        }
+    }
+
     fn run(&mut self, cmd_rx: Receiver<Cmd>) {
         loop {
             match cmd_rx.try_recv() {
                 Ok(Cmd::Stop) | Err(TryRecvError::Disconnected) => break,
+                Ok(Cmd::Recycle { reason, reply }) => self.request(reason, Some(reply)),
                 Err(TryRecvError::Empty) => {}
             }
             self.note_depth();
+            self.tick_timers();
             match self.pop_next() {
                 Some(b) => {
                     if let Err(e) = self.feed_block(&b) {
@@ -395,8 +718,19 @@ impl Worker {
                         self.shutdown(false);
                         return;
                     }
+                    self.after_block();
                 }
-                None => thread::sleep(Duration::from_millis(5)),
+                None => {
+                    // Idle: nothing left to catch up on.
+                    if self.active.as_ref().is_some_and(|a| a.blackout_ms.is_some()) {
+                        self.finish_active();
+                    }
+                    thread::sleep(Duration::from_millis(5));
+                }
+            }
+            if !self.maybe_cut() {
+                self.shutdown(false);
+                return;
             }
         }
         self.shutdown(true);
@@ -405,6 +739,11 @@ impl Worker {
     /// Drain backlog (bounded), finalize both streams, free everything. Worker thread only.
     fn shutdown(&mut self, drain: bool) {
         self.shared.alive.store(false, Ordering::SeqCst);
+        if let Some(p) = self.pending.take() {
+            if let Some(r) = p.reply {
+                let _ = r.send(Err(BackendError::Stopped));
+            }
+        }
         if drain && self.engine.is_some() {
             let deadline = Instant::now() + self.cfg.drain_cap;
             while let Some(b) = self.pop_next() {
@@ -419,6 +758,9 @@ impl Worker {
             for s in SRCS {
                 let _ = self.poll_src(s, true);
             }
+        }
+        if self.active.is_some() {
+            self.finish_active();
         }
         if let Some(mut e) = self.engine.take() {
             e.close();
@@ -471,7 +813,16 @@ pub(crate) struct MoonshineEngine {
 
 impl MoonshineEngine {
     pub(crate) fn open(api: Arc<MoonshineApi>, model_dir: &std::path::Path, arch: u32) -> Result<Self, String> {
-        let handle = api.open_handle(model_dir, arch, OPTIONS)?;
+        Self::open_with(api, model_dir, arch, OPTIONS)
+    }
+
+    pub(crate) fn open_with(
+        api: Arc<MoonshineApi>,
+        model_dir: &std::path::Path,
+        arch: u32,
+        options: &[(&str, &str)],
+    ) -> Result<Self, String> {
+        let handle = api.open_handle(model_dir, arch, options)?;
         let mut eng = Self { api, handle, streams: [None, None], closed: false };
         for s in SRCS {
             let sh = unsafe { (eng.api.create_stream)(eng.handle, 0) };
@@ -574,6 +925,7 @@ pub(crate) mod fake_engine {
         pub threads: HashSet<ThreadId>,
         pub fed_after_finalize: u32,
         pub open_failures_left: u32,
+        pub open_delay_ms: u64,
     }
 
     pub struct FakeEngine {
@@ -592,8 +944,12 @@ pub(crate) mod fake_engine {
                 l.open_failures_left -= 1;
                 return Err("injected open failure".into());
             }
+            let delay = if l.opens >= 1 { l.open_delay_ms } else { 0 };
             l.opens += 1;
             drop(l);
+            if delay > 0 {
+                thread::sleep(Duration::from_millis(delay));
+            }
             Ok(Box::new(FakeEngine { log: Arc::clone(&log), fed_ms: [0; 2], done_lines: [0; 2], finalized: [false; 2], closed: false }) as Box<dyn Engine>)
         })
     }
@@ -767,7 +1123,7 @@ mod tests {
     #[test]
     fn stop_with_expired_drain_cap_records_tail_gap() {
         let log = Arc::new(Mutex::new(Log::default()));
-        let cfg = InProcConfig { poll_every_blocks: 4, drain_cap: Duration::from_millis(0) };
+        let cfg = InProcConfig { drain_cap: Duration::from_millis(0), recycle_after: None, watchdog: None, ..Default::default() };
         let mut b = InProcBackend::with_factory(factory(log), cfg);
         b.start(&[SourceId::Me]).unwrap();
         // Stop is queued before the worker can consume a large burst.
@@ -783,5 +1139,140 @@ mod tests {
         let finals = evs.iter().filter(|e| matches!(e, BackendEvent::Final { .. })).count();
         // Whatever was not fed is accounted as a gap, never silently lost.
         assert!(gap_ms > 0 || finals >= 19, "gap_ms={gap_ms} finals={finals}");
+    }
+
+    fn quick_cfg() -> InProcConfig {
+        InProcConfig {
+            recycle_after: None,
+            watchdog: None,
+            reload_retry_delay: Duration::from_millis(10),
+            quiet_wait_cap: Duration::from_millis(300),
+            ..Default::default()
+        }
+    }
+
+    fn feed_ms(b: &mut InProcBackend, src: SourceId, from_ms: u64, to_ms: u64, level: f32) {
+        let mut t = from_ms;
+        while t < to_ms {
+            b.feed(src, &vec![level; 1600], t).unwrap();
+            t += 100;
+        }
+    }
+
+    fn finals(evs: &[BackendEvent], src: SourceId) -> Vec<(u64, u64)> {
+        evs.iter()
+            .filter_map(|e| match e {
+                BackendEvent::Final { src: s, start_ms, end_ms, .. } if *s == src => Some((*start_ms, *end_ms)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn recycle_keeps_timestamps_monotonic_and_frees_old_handle() {
+        let log = Arc::new(Mutex::new(Log::default()));
+        let mut b = InProcBackend::with_factory(factory(Arc::clone(&log)), quick_cfg());
+        b.start(&[SourceId::Me, SourceId::Others]).unwrap();
+        feed_ms(&mut b, SourceId::Me, 0, 3000, 0.1);
+        feed_ms(&mut b, SourceId::Me, 3000, 3500, 0.0); // quiet window
+        let rx = b.request_recycle(RecycleReason::Manual).unwrap();
+        feed_ms(&mut b, SourceId::Me, 3500, 8000, 0.1);
+        let rep = rx.recv_timeout(Duration::from_secs(10)).unwrap().unwrap();
+        assert_eq!(rep.reload_attempts, 1);
+        b.stop().unwrap();
+        let evs = collect(&mut b);
+        let f = finals(&evs, SourceId::Me);
+        assert!(f.len() >= 6, "{f:?}");
+        assert!(f.windows(2).all(|w| w[1].0 >= w[0].0), "non-monotonic: {f:?}");
+        let mut acc = super::super::accumulator::TranscriptAccumulator::new();
+        acc.apply_all(evs);
+        assert_eq!(acc.monotonic_fixes, 0);
+        assert_eq!(acc.recycles_seen, 1);
+        let l = log.lock().unwrap();
+        assert_eq!((l.opens, l.closes), (2, 2));
+        assert_eq!(l.fed_after_finalize, 0);
+        assert_eq!(l.feeds[0], 80 * 1600, "no audio lost across the recycle");
+        assert_eq!(b.recycle_records().len(), 1);
+    }
+
+    #[test]
+    fn stop_during_reload_finishes_cleanly_and_drains_through_new_handle() {
+        let log = Arc::new(Mutex::new(Log::default()));
+        let mut b = InProcBackend::with_factory(factory(Arc::clone(&log)), InProcConfig { quiet_wait_cap: Duration::ZERO, ..quick_cfg() });
+        b.start(&[SourceId::Me]).unwrap();
+        log.lock().unwrap().open_delay_ms = 400;
+        feed_ms(&mut b, SourceId::Me, 0, 2000, 0.1);
+        let rx = b.request_recycle(RecycleReason::Manual).unwrap();
+        feed_ms(&mut b, SourceId::Me, 2000, 5000, 0.1);
+        thread::sleep(Duration::from_millis(100)); // worker is inside the delayed reload
+        let t0 = Instant::now();
+        b.stop().unwrap();
+        assert!(t0.elapsed() < Duration::from_secs(5));
+        let _ = rx.recv_timeout(Duration::from_secs(1));
+        let l = log.lock().unwrap();
+        assert_eq!((l.opens, l.closes), (2, 2));
+        assert_eq!(l.feeds[0], 50 * 1600, "backlog drained through the reloaded handle");
+    }
+
+    #[test]
+    fn reload_failure_is_retried_once() {
+        let log = Arc::new(Mutex::new(Log::default()));
+        let mut b = InProcBackend::with_factory(factory(Arc::clone(&log)), InProcConfig { quiet_wait_cap: Duration::ZERO, ..quick_cfg() });
+        b.start(&[SourceId::Me]).unwrap();
+        log.lock().unwrap().open_failures_left = 1;
+        feed_ms(&mut b, SourceId::Me, 0, 1000, 0.1);
+        let rep = b.recycle(RecycleReason::Manual).unwrap();
+        assert_eq!(rep.reload_attempts, 2);
+        b.stop().unwrap();
+        assert_eq!(log.lock().unwrap().opens, 2);
+    }
+
+    #[test]
+    fn double_reload_failure_is_fatal_and_preserves_transcript() {
+        let log = Arc::new(Mutex::new(Log::default()));
+        let mut b = InProcBackend::with_factory(factory(Arc::clone(&log)), InProcConfig { quiet_wait_cap: Duration::ZERO, ..quick_cfg() });
+        b.start(&[SourceId::Me]).unwrap();
+        feed_ms(&mut b, SourceId::Me, 0, 2500, 0.1);
+        thread::sleep(Duration::from_millis(100));
+        log.lock().unwrap().open_failures_left = 2;
+        let r = b.recycle(RecycleReason::Manual);
+        assert!(matches!(r, Err(BackendError::Load(_))), "{r:?}");
+        let t0 = Instant::now();
+        b.stop().unwrap();
+        assert!(t0.elapsed() < Duration::from_secs(5));
+        let evs = collect(&mut b);
+        assert!(evs.iter().any(|e| matches!(e, BackendEvent::Fatal(_))));
+        assert!(finals(&evs, SourceId::Me).len() >= 2, "finals before the failure are kept");
+        assert!(b.feed(SourceId::Me, &[0.0], 0).is_err());
+    }
+
+    #[test]
+    fn conversation_start_unloads_dictation_before_any_model_opens() {
+        use std::sync::atomic::AtomicBool;
+        struct Dict(AtomicBool);
+        impl DictationResidency for Dict {
+            fn unload(&self) {
+                self.0.store(false, Ordering::SeqCst);
+            }
+            fn is_loaded(&self) -> bool {
+                self.0.load(Ordering::SeqCst)
+            }
+        }
+        let dict = Arc::new(Dict(AtomicBool::new(true)));
+        let violations = Arc::new(AtomicUsize::new(0));
+        let (d2, v2) = (Arc::clone(&dict), Arc::clone(&violations));
+        let log = Arc::new(Mutex::new(Log::default()));
+        let mut inner = factory(log);
+        let f: EngineFactory = Box::new(move || {
+            if d2.is_loaded() {
+                v2.fetch_add(1, Ordering::SeqCst);
+            }
+            inner()
+        });
+        let mut b = InProcBackend::with_factory(f, quick_cfg());
+        start_with_residency(&*dict, &mut b, &[SourceId::Me]).unwrap();
+        b.stop().unwrap();
+        assert_eq!(violations.load(Ordering::SeqCst), 0);
+        assert!(!dict.is_loaded());
     }
 }

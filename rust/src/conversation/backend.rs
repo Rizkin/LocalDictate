@@ -70,6 +70,8 @@ pub enum BackendEvent {
     Recycling { phase: RecyclePhase },
     /// Audio dropped inside the backend (e.g. stop-mid-recycle tail discarded).
     Gap { src: SourceId, at_ms: u64, len_ms: u64, cause: String },
+    /// Non-fatal condition worth surfacing (low RAM, deferred recycle, ...).
+    Warning(String),
     Fatal(String),
 }
 
@@ -85,6 +87,32 @@ pub trait TranscriptionBackend: Send {
     fn private_bytes(&self) -> u64;
     /// Flush finals, free everything.
     fn stop(&mut self) -> Result<(), BackendError>;
+}
+
+/// Dictation's model holder. Conversation Mode frees it first so two models are never
+/// resident at once; dictation reloads lazily on its next use.
+pub trait DictationResidency {
+    fn unload(&self);
+    fn is_loaded(&self) -> bool;
+}
+
+impl DictationResidency for crate::moonshine::MoonshineTranscriber {
+    fn unload(&self) {
+        crate::moonshine::MoonshineTranscriber::unload(self)
+    }
+    fn is_loaded(&self) -> bool {
+        crate::moonshine::MoonshineTranscriber::is_loaded(self)
+    }
+}
+
+/// Start a conversation backend with zero simultaneous model residency.
+pub fn start_with_residency(
+    dictation: &dyn DictationResidency,
+    backend: &mut dyn TranscriptionBackend,
+    sources: &[SourceId],
+) -> Result<(), BackendError> {
+    dictation.unload();
+    backend.start(sources)
 }
 
 /// Deterministic backend for unit tests: every 1000 ms of non-silent audio fed for a
