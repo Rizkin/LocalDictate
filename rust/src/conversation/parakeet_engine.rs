@@ -36,6 +36,7 @@ struct Segmenter {
     buf: Vec<f32>,
     start: usize,
     speech: usize,
+    voiced_frames: Vec<usize>,
     silence: usize,
     in_speech: bool,
     floor: f32,
@@ -72,6 +73,9 @@ impl Segmenter {
         }
         let at = self.fed;
         self.fed += f.len();
+        if loud {
+            self.voiced_frames.push(at);
+        }
 
         if !self.in_speech {
             self.buf.extend_from_slice(f);
@@ -136,8 +140,12 @@ impl Segmenter {
         self.next_id += 1;
         self.buf.drain(..cut);
         self.start += cut;
-        self.speech = self.buf.len();
-        self.silence = 0;
+        let consumed = self.voiced_frames.partition_point(|&at| at + FRAME <= self.start);
+        self.voiced_frames.drain(..consumed);
+        self.speech = self.voiced_frames.iter()
+            .map(|&at| at + FRAME - at.max(self.start))
+            .sum();
+        self.silence = self.silence.min(self.buf.len());
         self.partial.clear();
         self.partial_len = 0;
         Ok(())
@@ -161,6 +169,7 @@ impl Segmenter {
         self.buf.clear();
         self.in_speech = false;
         self.speech = 0;
+        self.voiced_frames.clear();
         self.silence = 0;
         self.partial.clear();
         self.partial_len = 0;
@@ -312,6 +321,17 @@ mod tests {
         let lines = poll(&mut e, SourceId::Me, false);
         assert!(lines.iter().any(|l| l.complete && l.dur_s <= 10.1), "{lines:?}");
         assert!(poll(&mut e, SourceId::Others, false).is_empty());
+    }
+
+    #[test]
+    fn quiet_suffix_after_forced_cut_does_not_make_a_second_final() {
+        let mut e = engine();
+        for chunk in [tone(9.4), vec![0.0; FRAME * 2], quiet(0.64)] {
+            e.feed(SourceId::Others, &chunk).unwrap();
+        }
+        let lines = poll(&mut e, SourceId::Others, true);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].complete && lines[0].dur_s < 9.6);
     }
 
     #[test]

@@ -148,7 +148,8 @@ fn norm_word(w: &str) -> String {
 }
 
 /// Repetition-hallucination guard: a phrase of 2-12 words repeated 3+ times in a row
-/// (ignoring case and punctuation) is kept once. Deterministic; shortest phrase wins.
+/// (ignoring case and punctuation) is kept once. Prefer the run covering the most words;
+/// for equal coverage, keep the shortest repeating unit.
 pub fn collapse_repeats(text: &str) -> String {
     let words: Vec<&str> = text.split_whitespace().collect();
     let keys: Vec<String> = words.iter().map(|w| norm_word(w)).collect();
@@ -165,10 +166,10 @@ pub fn collapse_repeats(text: &str) -> String {
             while i + (reps + 1) * l <= words.len() && keys[i..i + l] == keys[i + reps * l..i + (reps + 1) * l] {
                 reps += 1;
             }
-            if reps >= MIN_REPEATS {
-                skip = reps * l;
+            let span = reps * l;
+            if reps >= MIN_REPEATS && span > skip {
+                skip = span;
                 len = l;
-                break;
             }
         }
         if skip > 0 {
@@ -278,6 +279,12 @@ mod tests {
         for t in ["no no no no", "thank you thank you", "I think so. I think so, really.", "one two three four"] {
             assert_eq!(collapse_repeats(t), t);
         }
+    }
+
+    #[test]
+    fn repeated_phrase_with_an_internal_repeat_collapses_as_a_whole() {
+        let phrase = "we go we go we go then";
+        assert_eq!(collapse_repeats(&[phrase; 3].join(" ")), phrase);
     }
 
     #[test]
