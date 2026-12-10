@@ -7,6 +7,7 @@ pub enum DictationMode {
     Message,
     Code,
     Custom,
+    Conversation,
 }
 
 impl DictationMode {
@@ -15,6 +16,7 @@ impl DictationMode {
             "message" => Self::Message,
             "code" => Self::Code,
             "custom" => Self::Custom,
+            "conversation" => Self::Conversation,
             _ => Self::VoiceToText,
         }
     }
@@ -25,6 +27,7 @@ impl DictationMode {
             Self::Message => "message",
             Self::Code => "code",
             Self::Custom => "custom",
+            Self::Conversation => "conversation",
         }
     }
 
@@ -33,7 +36,8 @@ impl DictationMode {
             Self::VoiceToText => Self::Message,
             Self::Message => Self::Code,
             Self::Code => Self::Custom,
-            Self::Custom => Self::VoiceToText,
+            Self::Custom => Self::Conversation,
+            Self::Conversation => Self::VoiceToText,
         }
     }
 }
@@ -150,7 +154,9 @@ impl TranscriptCleaner {
 
     pub fn clean_for_mode(&self, raw: &str, mode: DictationMode) -> String {
         match mode {
-            DictationMode::VoiceToText | DictationMode::Custom => self.clean(raw),
+            DictationMode::VoiceToText | DictationMode::Custom | DictationMode::Conversation => {
+                self.clean(raw)
+            },
             DictationMode::Message => {
                 let s = self.clean_base(raw);
                 if s.is_empty() {
@@ -203,7 +209,10 @@ mod tests {
         assert_eq!(DictationMode::VoiceToText.next(), DictationMode::Message);
         assert_eq!(DictationMode::Message.next(), DictationMode::Code);
         assert_eq!(DictationMode::Code.next(), DictationMode::Custom);
-        assert_eq!(DictationMode::Custom.next(), DictationMode::VoiceToText);
+        assert_eq!(DictationMode::Custom.next(), DictationMode::Conversation);
+        assert_eq!(DictationMode::Conversation.next(), DictationMode::VoiceToText);
+        assert_eq!(DictationMode::from_str_id("conversation"), DictationMode::Conversation);
+        assert_eq!(DictationMode::Conversation.as_str_id(), "conversation");
 
         let cleaner = TranscriptCleaner::default();
         assert_eq!(

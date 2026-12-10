@@ -1,0 +1,508 @@
+//! Fixed-device dual capture: `Me` (mic) and `Others` (WASAPI render loopback).
+//! Callbacks only downmix, resample, re-chunk, stamp and push. No blocking I/O.
+
+use super::clock::{samples_to_ms, SessionClock, SourceClock, RATE_HZ};
+use super::queue::{AudioBlock, BoundedAudioQueue, SourceId};
+use crate::audio::{cpal_device_name, candidate_input_devices, downmix_to_mono_f32, LinearResampler};
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use cpal::{SampleFormat, StreamConfig};
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+/// 100 ms of 16 kHz mono.
+pub const BLOCK_SAMPLES: usize = 1600;
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum SourceState {
+    Idle,
+    Running,
+    /// Stream alive but the OS reported glitches (xruns, reroutes). Audio may have gaps.
+    Degraded { glitches: u64 },
+    Failed { reason: String, at_ms: u64 },
+}
+
+/// `None` = system default device.
+#[derive(Debug, Clone, Default)]
+pub struct CaptureConfig {
+    pub mic_device: Option<String>,
+    pub playback_device: Option<String>,
+}
+
+/// Shared slot a source writes its state into (callbacks and err_fn).
+pub type StateSlot = Arc<Mutex<SourceState>>;
+
+pub fn set_failed(slot: &StateSlot, clock: &SessionClock, reason: String) {
+    if let Ok(mut s) = slot.lock() {
+        if !matches!(*s, SourceState::Failed { .. }) {
+            *s = SourceState::Failed { reason, at_ms: clock.now_ms() };
+        }
+    }
+}
+
+/// cpal reports xruns and reroutes through the error callback while the stream keeps
+/// running. Only these kinds are non-fatal; anything else ends the source.
+pub fn is_nonfatal(kind: cpal::ErrorKind) -> bool {
+    matches!(
+        kind,
+        cpal::ErrorKind::Xrun | cpal::ErrorKind::DeviceChanged | cpal::ErrorKind::RealtimeDenied
+    )
+}
+
+pub fn note_glitch(slot: &StateSlot) {
+    if let Ok(mut s) = slot.lock() {
+        *s = match *s {
+            SourceState::Degraded { glitches } => SourceState::Degraded { glitches: glitches + 1 },
+            SourceState::Running => SourceState::Degraded { glitches: 1 },
+            ref other => other.clone(),
+        };
+    }
+}
+
+/// Pure per-source pipeline: native interleaved f32 -> 16 kHz mono -> 100 ms
+/// blocks -> stamped -> queue.
+pub struct SourcePipe {
+    src: SourceId,
+    resampler: LinearResampler,
+    clock: SourceClock,
+    queue: Arc<BoundedAudioQueue>,
+    scratch: Vec<f32>,
+    resampled: Vec<f32>,
+}
+
+impl SourcePipe {
+    pub fn new(src: SourceId, native_rate: u32, queue: Arc<BoundedAudioQueue>) -> Self {
+        Self {
+            src,
+            resampler: LinearResampler::new(native_rate, RATE_HZ as u32),
+            clock: SourceClock::new(0),
+            queue,
+            scratch: Vec::with_capacity(BLOCK_SAMPLES * 2),
+            resampled: Vec::new(),
+        }
+    }
+
+    /// `wall_now_ms`: session time when this callback's last sample was captured.
+    pub fn feed_interleaved(&mut self, data: &[f32], channels: usize, wall_now_ms: u64) {
+        let mono = downmix_to_mono_f32(data, channels.max(1), |&s| s);
+        self.feed_mono(&mono, wall_now_ms);
+    }
+
+    pub fn feed_mono(&mut self, mono: &[f32], wall_now_ms: u64) {
+        self.resampled.clear();
+        self.resampler.process(mono, &mut self.resampled);
+        let incoming = std::mem::take(&mut self.resampled);
+        if incoming.is_empty() {
+            self.resampled = incoming;
+            return;
+        }
+        let in_ms = samples_to_ms(incoming.len() as u64);
+        // Callbacks paused (e.g. loopback silence) with a partial block pending:
+        // close the partial at its own sample-clock end before the gap.
+        if !self.scratch.is_empty() {
+            let pending_end = self.clock.expected_ms() + samples_to_ms(self.scratch.len() as u64);
+            if wall_now_ms.saturating_sub(in_ms) > pending_end + super::clock::RESYNC_THRESHOLD_MS {
+                self.flush_partial(pending_end);
+            }
+        }
+        self.scratch.extend_from_slice(&incoming);
+        let total = self.scratch.len();
+        let mut consumed = 0usize;
+        while total - consumed >= BLOCK_SAMPLES {
+            consumed += BLOCK_SAMPLES;
+            // Wall time at the end of this block within this callback.
+            let block_end_wall = wall_now_ms.saturating_sub(samples_to_ms((total - consumed) as u64));
+            let start = self.clock.stamp(BLOCK_SAMPLES, block_end_wall);
+            let samples: Box<[f32]> = self.scratch[consumed - BLOCK_SAMPLES..consumed].into();
+            self.queue.push(AudioBlock { src: self.src, session_ms: start, samples });
+        }
+        self.scratch.drain(..consumed);
+        self.resampled = incoming;
+    }
+
+    fn flush_partial(&mut self, wall_end_ms: u64) {
+        if self.scratch.is_empty() {
+            return;
+        }
+        let n = self.scratch.len();
+        let start = self.clock.stamp(n, wall_end_ms);
+        let samples: Box<[f32]> = std::mem::take(&mut self.scratch).into_boxed_slice();
+        self.queue.push(AudioBlock { src: self.src, session_ms: start, samples });
+    }
+
+    /// Flush resampler tail and any trailing partial block (on stop).
+    pub fn flush(&mut self) {
+        let mut tail = Vec::new();
+        self.resampler.flush(&mut tail);
+        self.scratch.extend_from_slice(&tail);
+        while self.scratch.len() >= BLOCK_SAMPLES {
+            let rest = self.scratch.split_off(BLOCK_SAMPLES);
+            let blk = std::mem::replace(&mut self.scratch, rest);
+            let start = self.clock.stamp(BLOCK_SAMPLES, self.clock.expected_ms() + 100);
+            self.queue.push(AudioBlock { src: self.src, session_ms: start, samples: blk.into_boxed_slice() });
+        }
+        let end = self.clock.expected_ms() + samples_to_ms(self.scratch.len() as u64);
+        self.flush_partial(end);
+    }
+}
+
+/// A running capture for one source. Dropping or stopping releases the device.
+pub trait CaptureHandle: Send {
+    fn stop(&mut self);
+}
+
+/// Opens one source. Real impl uses cpal; tests inject fakes.
+pub trait CaptureProvider: Send + Sync {
+    fn open(
+        &self,
+        src: SourceId,
+        cfg: &CaptureConfig,
+        clock: SessionClock,
+        queue: Arc<BoundedAudioQueue>,
+        state: StateSlot,
+    ) -> Result<Box<dyn CaptureHandle>, String>;
+}
+
+pub struct CpalProvider;
+
+struct CpalHandle {
+    stop_tx: Option<mpsc::Sender<()>>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl CaptureHandle for CpalHandle {
+    fn stop(&mut self) {
+        if let Some(tx) = self.stop_tx.take() {
+            let _ = tx.send(());
+        }
+        if let Some(t) = self.thread.take() {
+            let deadline = std::time::Instant::now() + Duration::from_secs(3);
+            while !t.is_finished() && std::time::Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(10));
+            }
+            if t.is_finished() {
+                let _ = t.join();
+            }
+        }
+    }
+}
+
+impl Drop for CpalHandle {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+impl CaptureProvider for CpalProvider {
+    fn open(
+        &self,
+        src: SourceId,
+        cfg: &CaptureConfig,
+        clock: SessionClock,
+        queue: Arc<BoundedAudioQueue>,
+        state: StateSlot,
+    ) -> Result<Box<dyn CaptureHandle>, String> {
+        let device_name = match src {
+            SourceId::Me => cfg.mic_device.clone(),
+            SourceId::Others => cfg.playback_device.clone(),
+        };
+        let (start_tx, start_rx) = mpsc::channel::<Result<(), String>>();
+        let (stop_tx, stop_rx) = mpsc::channel::<()>();
+        let thread = thread::Builder::new()
+            .name(format!("conv-capture-{}", src.as_str()))
+            .spawn(move || run_capture(src, device_name, clock, queue, state, start_tx, stop_rx))
+            .map_err(|e| format!("Failed to spawn capture thread: {e}"))?;
+        let mut handle = CpalHandle { stop_tx: Some(stop_tx), thread: Some(thread) };
+        match start_rx.recv_timeout(Duration::from_secs(5)) {
+            Ok(Ok(())) => Ok(Box::new(handle)),
+            Ok(Err(e)) => {
+                handle.stop();
+                Err(e)
+            }
+            Err(_) => {
+                handle.stop();
+                Err("Timed out opening audio device".to_string())
+            }
+        }
+    }
+}
+
+fn find_output_device(host: &cpal::Host, name: &Option<String>) -> Result<cpal::Device, String> {
+    match name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
+        None => host
+            .default_output_device()
+            .ok_or_else(|| "No default playback device for loopback".to_string()),
+        Some(wanted) => {
+            let lower = wanted.to_ascii_lowercase();
+            let devices: Vec<cpal::Device> = host
+                .output_devices()
+                .map_err(|e| format!("Failed enumerating playback devices: {e}"))?
+                .collect();
+            devices
+                .iter()
+                .enumerate()
+                .find(|(i, d)| cpal_device_name(d, *i).to_ascii_lowercase() == lower)
+                .or_else(|| {
+                    devices
+                        .iter()
+                        .enumerate()
+                        .find(|(i, d)| cpal_device_name(d, *i).to_ascii_lowercase().contains(&lower))
+                })
+                .map(|(_, d)| d.clone())
+                .ok_or_else(|| format!("Playback device not found: {wanted:?}"))
+        }
+    }
+}
+
+fn run_capture(
+    src: SourceId,
+    device_name: Option<String>,
+    clock: SessionClock,
+    queue: Arc<BoundedAudioQueue>,
+    state: StateSlot,
+    start_tx: mpsc::Sender<Result<(), String>>,
+    stop_rx: mpsc::Receiver<()>,
+) {
+    let built = (|| -> Result<(cpal::Stream, Arc<Mutex<SourcePipe>>), String> {
+        let host = cpal::default_host();
+        let (device, supported) = match src {
+            SourceId::Me => {
+                let name = device_name.clone().unwrap_or_default();
+                let dev = candidate_input_devices(&host, &name, 0)?
+                    .into_iter()
+                    .next()
+                    .ok_or("No microphone device available")?;
+                let cfg = dev
+                    .default_input_config()
+                    .map_err(|e| format!("Microphone config error: {e}"))?;
+                (dev, cfg)
+            }
+            SourceId::Others => {
+                let dev = find_output_device(&host, &device_name)?;
+                // Loopback: capture on a render endpoint, so use the OUTPUT config.
+                let cfg = dev
+                    .default_output_config()
+                    .map_err(|e| format!("Loopback config error: {e}"))?;
+                (dev, cfg)
+            }
+        };
+        let channels = supported.channels() as usize;
+        let rate = supported.sample_rate();
+        let fmt = supported.sample_format();
+        let stream_config: StreamConfig = supported.into();
+        let pipe = Arc::new(Mutex::new(SourcePipe::new(src, rate, queue)));
+        let err_state = Arc::clone(&state);
+        let err_fn = move |e: cpal::Error| {
+            if is_nonfatal(e.kind()) {
+                note_glitch(&err_state);
+            } else {
+                set_failed(&err_state, &clock, format!("{} stream error: {e}", src.as_str()));
+            }
+        };
+        let timeout = Some(Duration::from_secs(2));
+        macro_rules! build {
+            ($t:ty, $conv:expr) => {{
+                let p = Arc::clone(&pipe);
+                device.build_input_stream(
+                    stream_config.clone(),
+                    move |data: &[$t], _: &cpal::InputCallbackInfo| {
+                        let now = clock.now_ms();
+                        if let Ok(mut g) = p.try_lock() {
+                            let conv = $conv;
+                            let v: Vec<f32> = data.iter().map(conv).collect();
+                            g.feed_interleaved(&v, channels, now);
+                        }
+                    },
+                    err_fn,
+                    timeout,
+                )
+            }};
+        }
+        let stream = match fmt {
+            SampleFormat::F32 => {
+                let p = Arc::clone(&pipe);
+                device.build_input_stream(
+                    stream_config.clone(),
+                    move |data: &[f32], _: &cpal::InputCallbackInfo| {
+                        let now = clock.now_ms();
+                        if let Ok(mut g) = p.try_lock() {
+                            g.feed_interleaved(data, channels, now);
+                        }
+                    },
+                    err_fn,
+                    timeout,
+                )
+            }
+            SampleFormat::I16 => build!(i16, |&s: &i16| s as f32 / 32768.0),
+            SampleFormat::I32 => build!(i32, |&s: &i32| (s as f64 / 2_147_483_648.0) as f32),
+            SampleFormat::U16 => build!(u16, |&s: &u16| (s as f32 - 32768.0) / 32768.0),
+            other => return Err(format!("Unsupported sample format: {other:?}")),
+        }
+        .map_err(|e| format!("Failed building capture stream: {e}"))?;
+        stream.play().map_err(|e| format!("Failed starting capture stream: {e}"))?;
+        Ok((stream, pipe))
+    })();
+
+    match built {
+        Err(e) => {
+            let _ = start_tx.send(Err(e));
+        }
+        Ok((stream, pipe)) => {
+            if let Ok(mut s) = state.lock() {
+                *s = SourceState::Running;
+            }
+            let _ = start_tx.send(Ok(()));
+            let _ = stop_rx.recv();
+            drop(stream);
+            if let Ok(mut g) = pipe.lock() {
+                g.flush();
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pipe(rate: u32) -> (SourcePipe, Arc<BoundedAudioQueue>) {
+        let q = Arc::new(BoundedAudioQueue::new(1000));
+        (SourcePipe::new(SourceId::Others, rate, Arc::clone(&q)), q)
+    }
+
+    #[test]
+    fn stereo_48k_becomes_exact_1600_sample_blocks() {
+        let (mut p, q) = pipe(48_000);
+        // 1 s of 48 kHz stereo, delivered in 10 ms callbacks (480 frames).
+        let mut wall = 0u64;
+        for _ in 0..100 {
+            let data = vec![0.1f32; 480 * 2];
+            wall += 10;
+            p.feed_interleaved(&data, 2, wall);
+        }
+        let mut n = 0;
+        let mut expect_ms = 0u64;
+        while let Some(b) = q.pop() {
+            assert_eq!(b.samples.len(), BLOCK_SAMPLES);
+            assert_eq!(b.session_ms, expect_ms);
+            assert_eq!(b.src, SourceId::Others);
+            expect_ms += 100;
+            n += 1;
+        }
+        assert!((9..=10).contains(&n), "got {n} blocks");
+    }
+
+    #[test]
+    fn large_callback_does_not_trigger_false_resync() {
+        let (mut p, q) = pipe(16_000);
+        // One 800 ms callback = 8 blocks, wall at its end.
+        p.feed_mono(&vec![0.0; 12_800], 800);
+        let stamps: Vec<u64> = std::iter::from_fn(|| q.pop()).map(|b| b.session_ms).collect();
+        assert_eq!(stamps, vec![0, 100, 200, 300, 400, 500, 600, 700]);
+    }
+
+    #[test]
+    fn five_second_callback_pause_jumps_next_stamp() {
+        let (mut p, q) = pipe(16_000);
+        for i in 0..10u64 {
+            p.feed_mono(&vec![0.0; 1600], (i + 1) * 100);
+        }
+        p.feed_mono(&vec![0.0; 1600], 6100);
+        let stamps: Vec<u64> = std::iter::from_fn(|| q.pop()).map(|b| b.session_ms).collect();
+        assert_eq!(stamps.len(), 11);
+        assert_eq!(stamps[9], 900);
+        assert_eq!(stamps[10], 6000);
+    }
+
+    #[test]
+    fn trailing_partial_block_flushes_on_stop() {
+        let (mut p, q) = pipe(16_000);
+        p.feed_mono(&vec![0.0; 2000], 125);
+        assert_eq!(q.depth_blocks(), 1);
+        p.flush();
+        assert_eq!(q.depth_blocks(), 2);
+        q.pop();
+        assert_eq!(q.pop().unwrap().samples.len(), 400);
+    }
+
+    #[test]
+    fn xrun_is_a_glitch_not_a_failure() {
+        let slot: StateSlot = Arc::new(Mutex::new(SourceState::Running));
+        assert!(is_nonfatal(cpal::ErrorKind::Xrun));
+        assert!(!is_nonfatal(cpal::ErrorKind::DeviceNotAvailable));
+        note_glitch(&slot);
+        note_glitch(&slot);
+        assert_eq!(*slot.lock().unwrap(), SourceState::Degraded { glitches: 2 });
+        set_failed(&slot, &SessionClock::start(), "gone".into());
+        note_glitch(&slot);
+        assert!(matches!(*slot.lock().unwrap(), SourceState::Failed { .. }));
+    }
+
+    #[test]
+    fn zero_rms_silence_is_not_a_failure() {
+        // Silence is just samples; only err_fn sets Failed.
+        let (mut p, q) = pipe(16_000);
+        p.feed_mono(&vec![0.0; 16_000], 1000);
+        assert_eq!(q.depth_blocks(), 10);
+    }
+
+    /// Manual: `cargo test --offline --locked manual_dual_capture_60s -- --ignored --nocapture`
+    /// Plays a quiet 440 Hz tone on the default output for the duration so loopback has signal.
+    #[test]
+    #[ignore]
+    fn manual_dual_capture_60s() {
+        use crate::conversation::controller::ConversationController;
+        use std::sync::atomic::AtomicBool;
+        let flag = Arc::new(AtomicBool::new(false));
+        let c = ConversationController::new(Arc::new(CpalProvider), Arc::clone(&flag));
+        let host = cpal::default_host();
+        let dev = host.default_output_device().expect("no output device");
+        let cfg = dev.default_output_config().unwrap();
+        let (rate, ch) = (cfg.sample_rate() as f32, cfg.channels() as usize);
+        let sc: StreamConfig = cfg.into();
+        let mut t = 0f32;
+        let out = dev
+            .build_output_stream(
+                sc,
+                move |d: &mut [f32], _: &cpal::OutputCallbackInfo| {
+                    for f in d.chunks_mut(ch) {
+                        let v = (t * 440.0 * std::f32::consts::TAU / rate).sin() * 0.03;
+                        t += 1.0;
+                        for x in f {
+                            *x = v;
+                        }
+                    }
+                },
+                |e| eprintln!("out err {e}"),
+                None,
+            )
+            .unwrap();
+        out.play().unwrap();
+        c.start(CaptureConfig::default()).expect("start");
+        let secs: u64 = std::env::var("CONV_SECS").ok().and_then(|v| v.parse().ok()).unwrap_or(60);
+        for i in 0..secs {
+            std::thread::sleep(Duration::from_secs(1));
+            // Drain like a consumer would, so only real overflow counts as a drop.
+            for src in [SourceId::Me, SourceId::Others] {
+                if let Some(q) = c.queue(src) {
+                    while q.pop().is_some() {}
+                }
+            }
+            if i % 10 == 9 {
+                println!("t={}s states={:?}", i + 1, c.source_states());
+            }
+        }
+        let st = c.stop();
+        drop(out);
+        println!("duration_ms={}", st.duration_ms);
+        for s in &st.sources {
+            println!(
+                "{:?} state={:?} pushed={} popped={} dropped_blocks={} dropped_ms={} depth={}",
+                s.src, s.state, s.queue.pushed_blocks, s.queue.popped_blocks,
+                s.queue.dropped_blocks, s.queue.dropped_ms, s.depth_blocks
+            );
+        }
+        assert!(!flag.load(std::sync::atomic::Ordering::SeqCst));
+    }
+}

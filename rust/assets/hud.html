@@ -1101,7 +1101,8 @@
     { id: 'voice_to_text', label: 'Voice to text', key: '1' },
     { id: 'message', label: 'Message', key: '2' },
     { id: 'code', label: 'Code', key: '3' },
-    { id: 'custom', label: 'Custom', key: '4' }
+    { id: 'custom', label: 'Custom', key: '4' },
+    { id: 'conversation', label: 'Conversation', key: '5' }
   ];
 
   function createModeSvg(modeId) {
@@ -1870,7 +1871,7 @@
     } else if (ev.key === 'Escape') {
       ev.preventDefault();
       sendIpc({ cmd: 'close_mode_switcher' });
-    } else if (ev.key >= '1' && ev.key <= '4') {
+    } else if (ev.key >= '1' && ev.key <= '5') {
       ev.preventDefault();
       var idx = parseInt(ev.key, 10) - 1;
       if (MODES[idx]) {

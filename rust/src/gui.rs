@@ -29,6 +29,7 @@ use crate::history::HistoryEntry;
 use crate::hotkey_hook::{HookEvent, KeyboardHookManager, ShortcutConfig};
 use crate::platform::{load_app_hicon, set_clipboard_text, Callback, SystemTrayIcon};
 use crate::state::AppState;
+use crate::conversation::CaptureConfig;
 use crate::text::DictationMode;
 
 const HUD_HTML: &str = include_str!("../assets/hud.html");
@@ -91,6 +92,10 @@ enum GuiUserEvent {
     },
     RefreshApp,
     Exit,
+}
+
+fn is_conversation_mode(app: &LocalDictateApp) -> bool {
+    DictationMode::from_str_id(&app.live_config().active_mode) == DictationMode::Conversation
 }
 
 #[derive(Debug, Deserialize)]
@@ -824,6 +829,10 @@ pub fn run_gui_app(
 
             Event::UserEvent(GuiUserEvent::Hook(ev)) => match ev {
                 HookEvent::PushToTalkDown => {
+                    if is_conversation_mode(&app) || app.conversation_active() {
+                        // Conversation Mode uses the toggle hotkey only.
+                        return;
+                    }
                     layout.error_until = None;
                     layout.preview_until = None;
                     layout.mode_switcher_open = false;
@@ -844,6 +853,21 @@ pub fn run_gui_app(
                 HookEvent::ToggleTriggered => {
                     layout.error_until = None;
                     layout.preview_until = None;
+                    if is_conversation_mode(&app) || app.conversation_active() {
+                        layout.mode_switcher_open = false;
+                        if app.conversation_active() {
+                            app.conversation.stop();
+                        } else if app.state() != AppState::Idle {
+                            app.set_last_error(Some("Finish dictation before Conversation Mode".to_string()));
+                            layout.error_until = Some(Instant::now() + Duration::from_secs(3));
+                        } else if let Err(err) = app.conversation.start(CaptureConfig::default()) {
+                            app.set_last_error(Some(err));
+                            layout.error_until = Some(Instant::now() + Duration::from_secs(3));
+                        }
+                        sync_hud(&hud_window, &hud_webview, &app, &mut layout);
+                        push_settings_state(&settings_webview, &app);
+                        return;
+                    }
                     match app.state() {
                         AppState::Idle => {
                             layout.mode_switcher_open = false;
@@ -872,6 +896,9 @@ pub fn run_gui_app(
                     push_settings_state(&settings_webview, &app);
                 }
                 HookEvent::ChangeModeTriggered => {
+                    if app.conversation_active() {
+                        return;
+                    }
                     layout.mode_switcher_open = !layout.mode_switcher_open;
                     sync_hud(&hud_window, &hud_webview, &app, &mut layout);
                 }
@@ -915,7 +942,7 @@ pub fn run_gui_app(
                             sync_hud(&hud_window, &hud_webview, &app, &mut layout);
                         }
                         "select_mode" => {
-                            if let Some(mode) = msg.mode {
+                            if let Some(mode) = msg.mode.filter(|_| !app.conversation_active()) {
                                 let mut next_cfg = app.live_config();
                                 next_cfg.active_mode =
                                     DictationMode::from_str_id(&mode).as_str_id().to_string();
@@ -958,7 +985,10 @@ pub fn run_gui_app(
                         }
                         "save_config" => {
                             if let Some(val) = msg.config {
-                                let merged = merge_config_json(&app.live_config(), &val);
+                                let mut merged = merge_config_json(&app.live_config(), &val);
+                                if app.conversation_active() {
+                                    merged.active_mode = app.live_config().active_mode;
+                                }
                                 if let Err(err) = app.update_live_config(merged) {
                                     app.set_last_error(Some(err));
                                 }
@@ -967,7 +997,7 @@ pub fn run_gui_app(
                             push_settings_state(&settings_webview, &app);
                         }
                         "select_mode" => {
-                            if let Some(mode) = msg.mode {
+                            if let Some(mode) = msg.mode.filter(|_| !app.conversation_active()) {
                                 let mut next_cfg = app.live_config();
                                 next_cfg.active_mode =
                                     DictationMode::from_str_id(&mode).as_str_id().to_string();

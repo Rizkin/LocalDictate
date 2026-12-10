@@ -15,6 +15,7 @@ use crate::audio::{
     WindowsMicRecorder,
 };
 use crate::config::{load_config, save_config, DictateConfig};
+use crate::conversation::{ConversationController, CpalProvider};
 use crate::history::HistoryStore;
 use crate::hotkey_hook::{KeyboardHookManager, ShortcutConfig};
 use crate::moonshine::MoonshineTranscriber;
@@ -59,6 +60,8 @@ pub struct LocalDictateApp {
     tray: Mutex<Option<Arc<SystemTrayIcon>>>,
     hotkey: Mutex<Option<Arc<GlobalHotkeyListener>>>,
     stream_pipe: Mutex<Option<StreamPipeline>>,
+    conversation_active: Arc<AtomicBool>,
+    pub conversation: Arc<ConversationController>,
 }
 
 impl LocalDictateApp {
@@ -79,6 +82,11 @@ impl LocalDictateApp {
             50,
             config.input_device_name.clone(),
         )?);
+        let conversation_active = Arc::new(AtomicBool::new(false));
+        let conversation = Arc::new(ConversationController::new(
+            Arc::new(CpalProvider),
+            Arc::clone(&conversation_active),
+        ));
         let cleaner = TranscriptCleaner {
             fillers: config.fillers.clone(),
             vocabulary: config.vocabulary.clone(),
@@ -108,6 +116,8 @@ impl LocalDictateApp {
             tray: Mutex::new(None),
             hotkey: Mutex::new(None),
             stream_pipe: Mutex::new(None),
+            conversation_active,
+            conversation,
         })
     }
 
@@ -163,7 +173,19 @@ impl LocalDictateApp {
         self.mic_testing.load(Ordering::SeqCst)
     }
 
+    /// True while Conversation Mode owns the audio devices.
+    pub fn conversation_active(&self) -> bool {
+        self.conversation_active.load(Ordering::SeqCst)
+    }
+
+    pub fn set_conversation_active(&self, active: bool) {
+        self.conversation_active.store(active, Ordering::SeqCst);
+    }
+
     pub fn set_mic_testing(&self, active: bool) {
+        if active && self.conversation_active() {
+            return;
+        }
         self.mic_testing.store(active, Ordering::SeqCst);
     }
 
@@ -172,6 +194,9 @@ impl LocalDictateApp {
     }
 
     pub fn set_dictation_testing(&self, active: bool) {
+        if active && self.conversation_active() {
+            return;
+        }
         self.dictation_testing.store(active, Ordering::SeqCst);
     }
 
@@ -414,6 +439,9 @@ impl LocalDictateApp {
     }
 
     pub fn start_recording(&self, is_ptt: bool) -> Result<(), String> {
+        if self.conversation_active() {
+            return Err("Conversation Mode owns audio".to_string());
+        }
         {
             let mut guard = self.state.lock().unwrap();
             if *guard != AppState::Idle || !can_transition(AppState::Idle, AppState::Recording) {
@@ -1046,5 +1074,21 @@ mod tests {
         assert!(matches!(app.model_status_str(), "loaded" | "ready" | "not_found"));
 
         let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn conversation_lock_blocks_dictation_and_restores() {
+        let app = LocalDictateApp::new(DictateConfig { auto_paste: false, ..Default::default() }).unwrap();
+        app.set_conversation_active(true);
+        assert!(app.start_recording(false).is_err());
+        assert_eq!(app.state(), AppState::Idle);
+        app.set_mic_testing(true);
+        app.set_dictation_testing(true);
+        assert!(!app.is_mic_testing());
+        assert!(!app.is_dictation_testing());
+        app.set_conversation_active(false);
+        app.set_mic_testing(true);
+        assert!(app.is_mic_testing());
+        app.set_mic_testing(false);
     }
 }

@@ -83,7 +83,7 @@ pub struct AudioDevice {
     pub channels: u16,
 }
 
-fn cpal_device_name(device: &cpal::Device, fallback_index: usize) -> String {
+pub(crate) fn cpal_device_name(device: &cpal::Device, fallback_index: usize) -> String {
     let name = device
         .description()
         .map(|d| d.name().to_string())
@@ -130,7 +130,7 @@ fn join_with_timeout(handle: JoinHandle<()>, max_wait: Duration) {
     }
 }
 
-fn candidate_input_devices(
+pub(crate) fn candidate_input_devices(
     host: &cpal::Host,
     device_name: &str,
     device_index: u32,

@@ -1,6 +1,7 @@
 pub mod app;
 pub mod audio;
 pub mod config;
+pub mod conversation;
 pub mod gui;
 pub mod history;
 pub mod hotkey_hook;
