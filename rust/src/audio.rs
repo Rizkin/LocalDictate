@@ -369,6 +369,8 @@ struct RecorderShared {
     on_chunk: Option<ChunkCallback>,
     on_level: Option<LevelCallback>,
     levels: Vec<f32>,
+    /// Mic returning bit-exact digital silence (Kaspersky / Windows privacy block).
+    mic_block_suspected: bool,
 }
 
 struct CaptureSink {
@@ -378,6 +380,7 @@ struct CaptureSink {
     chunk_bytes: usize,
     max_bytes: usize,
     resampler: LinearResampler,
+    silence_guard: crate::mic_guard::DigitalSilenceGuard,
     pending_pcm: Vec<u8>,
     resampled_scratch: Vec<f32>,
     stop_flag: Arc<AtomicBool>,
@@ -420,6 +423,14 @@ impl CaptureSink {
     fn process_mono(&mut self, mono: &[f32]) {
         if self.stop_flag.load(Ordering::SeqCst) || mono.is_empty() {
             return;
+        }
+        if let Some(changed) = self.silence_guard.update(mono, 1) {
+            if let Ok(mut sh) = self.shared.lock() {
+                sh.mic_block_suspected = changed;
+            }
+            if changed {
+                eprintln!("[mic] {}", crate::mic_guard::MIC_BLOCK_MESSAGE);
+            }
         }
         self.resampled_scratch.clear();
         self.resampler.process(mono, &mut self.resampled_scratch);
@@ -604,6 +615,7 @@ impl WindowsMicRecorder {
                 on_chunk: None,
                 on_level: None,
                 levels: vec![0.0; LEVEL_RING_LEN],
+                mic_block_suspected: false,
             })),
             thread: Mutex::new(None),
         })
@@ -720,7 +732,7 @@ impl WindowsMicRecorder {
                     attempt_stop.store(true, Ordering::SeqCst);
                     signal_stop(&attempt_signal);
                     drop(join_handle);
-                    last_err = Some("Timed out starting WASAPI input stream".to_string());
+                    last_err = Some(crate::mic_guard::classify_mic_open_error("Timed out starting WASAPI input stream"));
                     if !allow_fallback {
                         break;
                     }
@@ -732,6 +744,11 @@ impl WindowsMicRecorder {
             sh.error = last_err.clone();
         }
         Err(last_err.unwrap_or_else(|| "No working Windows audio input devices found".to_string()))
+    }
+
+    /// True while the mic stream is returning only bit-exact digital silence.
+    pub fn mic_block_suspected(&self) -> bool {
+        self.shared.lock().map(|s| s.mic_block_suspected).unwrap_or(false)
     }
 
     pub fn stop(&self) -> Result<Vec<u8>, String> {
@@ -874,7 +891,7 @@ fn build_typed_capture_stream(
             return Err(format!("Unsupported WASAPI sample format: {other:?}"));
         }
     }
-    .map_err(|e| format!("Failed building WASAPI input stream: {e}"))
+    .map_err(|e| crate::mic_guard::classify_mic_open_error(&format!("Failed building WASAPI input stream: {e}")))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -944,6 +961,7 @@ fn record_loop_cpal(
         chunk_bytes,
         max_bytes,
         resampler: LinearResampler::new(native_rate, target_rate),
+        silence_guard: crate::mic_guard::DigitalSilenceGuard::new(native_rate),
         pending_pcm: Vec::with_capacity(chunk_bytes * 2),
         resampled_scratch: Vec::with_capacity(2048),
         stop_flag: Arc::clone(&stop_flag),

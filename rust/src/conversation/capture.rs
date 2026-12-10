@@ -3,6 +3,7 @@
 
 use super::clock::{samples_to_ms, SessionClock, SourceClock, RATE_HZ};
 use super::queue::{AudioBlock, BoundedAudioQueue, SourceId};
+use crate::mic_guard::{classify_mic_open_error, DigitalSilenceGuard, MIC_BLOCK_MESSAGE};
 use crate::audio::{cpal_device_name, candidate_input_devices, downmix_to_mono_f32, LinearResampler};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{SampleFormat, StreamConfig};
@@ -20,6 +21,9 @@ pub enum SourceState {
     Running,
     /// Stream alive but the OS reported glitches (xruns, reroutes). Audio may have gaps.
     Degraded { glitches: u64 },
+    /// Mic stream is open but returns bit-exact digital silence (security software or
+    /// Windows privacy block). Non-fatal; clears on the first non-zero sample.
+    MicBlockSuspected,
     Failed { reason: String, at_ms: u64 },
 }
 
@@ -50,6 +54,21 @@ pub fn is_nonfatal(kind: cpal::ErrorKind) -> bool {
     )
 }
 
+pub fn mic_block_message() -> &'static str {
+    MIC_BLOCK_MESSAGE
+}
+
+/// Applies a guard transition. Never overrides `Failed`.
+pub fn set_mic_block(slot: &StateSlot, suspected: bool) {
+    if let Ok(mut s) = slot.lock() {
+        match (&*s, suspected) {
+            (SourceState::Running | SourceState::Degraded { .. }, true) => *s = SourceState::MicBlockSuspected,
+            (SourceState::MicBlockSuspected, false) => *s = SourceState::Running,
+            _ => {}
+        }
+    }
+}
+
 pub fn note_glitch(slot: &StateSlot) {
     if let Ok(mut s) = slot.lock() {
         *s = match *s {
@@ -70,6 +89,9 @@ pub struct SourcePipe {
     scratch: Vec<f32>,
     resampled: Vec<f32>,
     anchored: bool,
+    /// Microphone sources only. Loopback yields exact zeros legitimately.
+    guard: Option<DigitalSilenceGuard>,
+    guard_change: Option<bool>,
 }
 
 impl SourcePipe {
@@ -82,11 +104,23 @@ impl SourcePipe {
             scratch: Vec::with_capacity(BLOCK_SAMPLES * 2),
             resampled: Vec::new(),
             anchored: false,
+            guard: (src == SourceId::Me).then(|| DigitalSilenceGuard::new(native_rate)),
+            guard_change: None,
         }
+    }
+
+    /// Latest guard transition since the last call (mic only).
+    pub fn take_mic_block_change(&mut self) -> Option<bool> {
+        self.guard_change.take()
     }
 
     /// `wall_now_ms`: session time when this callback's last sample was captured.
     pub fn feed_interleaved(&mut self, data: &[f32], channels: usize, wall_now_ms: u64) {
+        if let Some(g) = self.guard.as_mut() {
+            if let Some(c) = g.update(data, channels) {
+                self.guard_change = Some(c);
+            }
+        }
         let mono = downmix_to_mono_f32(data, channels.max(1), |&s| s);
         self.feed_mono(&mono, wall_now_ms);
     }
@@ -231,9 +265,18 @@ impl CaptureProvider for CpalProvider {
             }
             Err(_) => {
                 handle.stop();
-                Err("Timed out opening audio device".to_string())
+                Err(mic_err(src, "Timed out opening audio device".to_string()))
             }
         }
+    }
+}
+
+/// Microphone open failures get Kaspersky / Windows privacy guidance; loopback does not.
+fn mic_err(src: SourceId, e: String) -> String {
+    if src == SourceId::Me {
+        classify_mic_open_error(&e)
+    } else {
+        e
     }
 }
 
@@ -284,7 +327,7 @@ fn run_capture(
                     .ok_or("No microphone device available")?;
                 let cfg = dev
                     .default_input_config()
-                    .map_err(|e| format!("Microphone config error: {e}"))?;
+                    .map_err(|e| mic_err(src, format!("Microphone config error: {e}")))?;
                 (dev, cfg)
             }
             SourceId::Others => {
@@ -313,6 +356,7 @@ fn run_capture(
         macro_rules! build {
             ($t:ty, $conv:expr) => {{
                 let p = Arc::clone(&pipe);
+                let st = Arc::clone(&state);
                 device.build_input_stream(
                     stream_config.clone(),
                     move |data: &[$t], _: &cpal::InputCallbackInfo| {
@@ -321,6 +365,9 @@ fn run_capture(
                             let conv = $conv;
                             let v: Vec<f32> = data.iter().map(conv).collect();
                             g.feed_interleaved(&v, channels, now);
+                            if let Some(c) = g.take_mic_block_change() {
+                                set_mic_block(&st, c);
+                            }
                         }
                     },
                     err_fn,
@@ -331,12 +378,16 @@ fn run_capture(
         let stream = match fmt {
             SampleFormat::F32 => {
                 let p = Arc::clone(&pipe);
+                let st = Arc::clone(&state);
                 device.build_input_stream(
                     stream_config.clone(),
                     move |data: &[f32], _: &cpal::InputCallbackInfo| {
                         let now = clock.now_ms();
                         if let Ok(mut g) = p.try_lock() {
                             g.feed_interleaved(data, channels, now);
+                            if let Some(c) = g.take_mic_block_change() {
+                                set_mic_block(&st, c);
+                            }
                         }
                     },
                     err_fn,
@@ -348,8 +399,8 @@ fn run_capture(
             SampleFormat::U16 => build!(u16, |&s: &u16| (s as f32 - 32768.0) / 32768.0),
             other => return Err(format!("Unsupported sample format: {other:?}")),
         }
-        .map_err(|e| format!("Failed building capture stream: {e}"))?;
-        stream.play().map_err(|e| format!("Failed starting capture stream: {e}"))?;
+        .map_err(|e| mic_err(src, format!("Failed building capture stream: {e}")))?;
+        stream.play().map_err(|e| mic_err(src, format!("Failed starting capture stream: {e}")))?;
         Ok((stream, pipe))
     })();
 
@@ -453,6 +504,41 @@ mod tests {
         assert_eq!(q.depth_blocks(), 2);
         q.pop();
         assert_eq!(q.pop().unwrap().samples.len(), 400);
+    }
+
+    #[test]
+    fn loopback_exact_zeros_never_flag_mic_block() {
+        let (mut p, _q) = pipe(48_000); // Others
+        for i in 0..1000u64 {
+            p.feed_interleaved(&vec![0.0f32; 480 * 2], 2, (i + 1) * 10);
+        }
+        assert_eq!(p.take_mic_block_change(), None);
+    }
+
+    #[test]
+    fn mic_exact_zeros_flag_then_clear_via_state_slot() {
+        let q = Arc::new(BoundedAudioQueue::new(1000));
+        let mut p = SourcePipe::new(SourceId::Me, 48_000, q);
+        let slot: StateSlot = Arc::new(Mutex::new(SourceState::Running));
+        for i in 0..320u64 {
+            p.feed_interleaved(&vec![0.0f32; 480], 1, (i + 1) * 10);
+            if let Some(c) = p.take_mic_block_change() {
+                set_mic_block(&slot, c);
+            }
+        }
+        assert_eq!(*slot.lock().unwrap(), SourceState::MicBlockSuspected);
+        let mut d = vec![0.0f32; 480];
+        d[7] = 0.001;
+        p.feed_interleaved(&d, 1, 3300);
+        set_mic_block(&slot, p.take_mic_block_change().unwrap());
+        assert_eq!(*slot.lock().unwrap(), SourceState::Running);
+    }
+
+    #[test]
+    fn mic_block_never_overrides_failed() {
+        let slot: StateSlot = Arc::new(Mutex::new(SourceState::Failed { reason: "x".into(), at_ms: 1 }));
+        set_mic_block(&slot, true);
+        assert!(matches!(*slot.lock().unwrap(), SourceState::Failed { .. }));
     }
 
     #[test]
