@@ -1,0 +1,787 @@
+//! Candidate A: one worker thread owns ONE Moonshine handle and TWO independent streams
+//! (`Me`, `Others`). Every C-ABI call (add audio, transcribe, free_stream, free_transcriber)
+//! happens on that thread (upstream moonshine#223). A stopped stream is never restarted:
+//! it is freed and a fresh one created (moonshine#231).
+
+use super::backend::*;
+use super::queue::{AudioBlock, BoundedAudioQueue, QueueStats, SourceId, DEFAULT_CAPACITY_BLOCKS};
+use super::sysmem;
+use crate::moonshine::{extract_transcript_text_lines, MoonshineApi};
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::Arc;
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+/// One transcript line as reported by an engine, in stream-relative time.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EngineLine {
+    pub id: u64,
+    pub text: String,
+    pub start_s: f32,
+    pub dur_s: f32,
+    pub complete: bool,
+}
+
+/// A loaded model handle plus its two streams. Lives on the worker thread only (not Send).
+pub trait Engine {
+    fn feed(&mut self, src: SourceId, pcm: &[f32]) -> Result<(), String>;
+    /// All lines currently known for the stream. `finalize` stops and frees the stream
+    /// first (its last call); the stream is never restarted.
+    fn poll(&mut self, src: SourceId, finalize: bool, out: &mut Vec<EngineLine>) -> Result<(), String>;
+    /// Free streams and the model handle. Idempotent.
+    fn close(&mut self);
+}
+
+pub type EngineFactory = Box<dyn FnMut() -> Result<Box<dyn Engine>, String> + Send>;
+
+fn ix(src: SourceId) -> usize {
+    match src {
+        SourceId::Me => 0,
+        SourceId::Others => 1,
+    }
+}
+const SRCS: [SourceId; 2] = [SourceId::Me, SourceId::Others];
+
+/// Maps stream-relative time to session time across discontinuities in the fed blocks.
+#[derive(Debug, Default, Clone)]
+pub struct TimeMap {
+    anchors: Vec<(u64, u64)>, // (stream_ms, session_ms)
+    fed_samples: u64,
+}
+
+/// Block start differing from the continuous expectation by more than this re-anchors.
+const REANCHOR_MS: u64 = 250;
+
+impl TimeMap {
+    pub fn fed_ms(&self) -> u64 {
+        self.fed_samples * 1000 / 16_000
+    }
+
+    /// Register a block about to be fed.
+    pub fn note_block(&mut self, session_ms: u64, samples: usize) {
+        let stream_ms = self.fed_ms();
+        match self.anchors.last() {
+            None => self.anchors.push((stream_ms, session_ms)),
+            Some(&(s0, t0)) => {
+                let expected = t0 + (stream_ms - s0);
+                if session_ms.abs_diff(expected) > REANCHOR_MS {
+                    self.anchors.push((stream_ms, session_ms));
+                }
+            }
+        }
+        self.fed_samples += samples as u64;
+    }
+
+    pub fn to_session(&self, stream_ms: u64) -> u64 {
+        match self.anchors.iter().rev().find(|(s, _)| *s <= stream_ms) {
+            Some(&(s, t)) => t + (stream_ms - s),
+            None => self.anchors.first().map(|&(_, t)| t).unwrap_or(0) + stream_ms,
+        }
+    }
+
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+}
+
+/// Per-source line bookkeeping: dedupes finals, derives partial text, stamps session time.
+#[derive(Default)]
+struct Track {
+    map: TimeMap,
+    emitted: HashSet<u64>,
+    last_partial: String,
+    finalized: bool,
+}
+
+impl Track {
+    fn reset_stream(&mut self) {
+        self.map.reset();
+        self.emitted.clear();
+        self.last_partial.clear();
+        self.finalized = false;
+    }
+
+    fn lines_to_events(&mut self, src: SourceId, lines: &[EngineLine], out: &mut Vec<BackendEvent>) {
+        let mut partial = String::new();
+        for l in lines {
+            let text = l.text.trim();
+            if text.is_empty() {
+                continue;
+            }
+            let s_ms = (l.start_s.max(0.0) * 1000.0) as u64;
+            let e_ms = s_ms + (l.dur_s.max(0.0) * 1000.0) as u64;
+            if l.complete {
+                if self.emitted.insert(l.id) {
+                    out.push(BackendEvent::Final {
+                        src,
+                        text: text.to_string(),
+                        start_ms: self.map.to_session(s_ms),
+                        end_ms: self.map.to_session(e_ms),
+                    });
+                }
+            } else {
+                if !partial.is_empty() {
+                    partial.push(' ');
+                }
+                partial.push_str(text);
+            }
+        }
+        if !partial.is_empty() && partial != self.last_partial {
+            let t = self.map.to_session(self.map.fed_ms());
+            out.push(BackendEvent::Partial { src, text: partial.clone(), t_ms: t });
+        }
+        self.last_partial = partial;
+    }
+}
+
+#[derive(Clone)]
+pub struct InProcConfig {
+    /// Poll for text after this many blocks fed per source (4 x 100 ms = 400 ms).
+    pub poll_every_blocks: usize,
+    /// Stop: drain at most this much wall time of backlog, then record the rest as a gap.
+    pub drain_cap: Duration,
+}
+
+impl Default for InProcConfig {
+    fn default() -> Self {
+        Self { poll_every_blocks: 4, drain_cap: Duration::from_secs(20) }
+    }
+}
+
+enum Cmd {
+    Stop,
+}
+
+struct Shared {
+    inbox: [Arc<BoundedAudioQueue>; 2],
+    max_depth: AtomicUsize,
+    alive: AtomicBool,
+}
+
+pub struct InProcBackend {
+    factory: Option<EngineFactory>,
+    cfg: InProcConfig,
+    shared: Arc<Shared>,
+    cmd_tx: Option<Sender<Cmd>>,
+    evt_rx: Option<Receiver<BackendEvent>>,
+    pending_evt_tx: Option<Sender<BackendEvent>>,
+    join: Option<JoinHandle<()>>,
+    started: bool,
+}
+
+impl InProcBackend {
+    pub fn with_factory(factory: EngineFactory, cfg: InProcConfig) -> Self {
+        let shared = Arc::new(Shared {
+            inbox: [
+                Arc::new(BoundedAudioQueue::new(DEFAULT_CAPACITY_BLOCKS)),
+                Arc::new(BoundedAudioQueue::new(DEFAULT_CAPACITY_BLOCKS)),
+            ],
+            max_depth: AtomicUsize::new(0),
+            alive: AtomicBool::new(false),
+        });
+        let (tx, rx) = mpsc::channel();
+        Self {
+            factory: Some(factory),
+            cfg,
+            shared,
+            cmd_tx: None,
+            evt_rx: Some(rx),
+            pending_evt_tx: Some(tx),
+            join: None,
+            started: false,
+        }
+    }
+
+    /// Real engine: one Moonshine handle, `return_audio_data=false`, `identify_speakers=false`.
+    pub fn moonshine(model_dir: PathBuf, arch: u32, cfg: InProcConfig) -> Self {
+        Self::with_factory(moonshine_factory(model_dir, arch), cfg)
+    }
+
+    pub fn inbox_stats(&self, src: SourceId) -> QueueStats {
+        self.shared.inbox[ix(src)].stats()
+    }
+
+    pub fn inbox_depth_blocks(&self) -> usize {
+        self.shared.inbox.iter().map(|q| q.depth_blocks()).sum()
+    }
+
+    pub fn max_inbox_depth_blocks(&self) -> usize {
+        self.shared.max_depth.load(Ordering::Relaxed)
+    }
+}
+
+impl TranscriptionBackend for InProcBackend {
+    fn start(&mut self, _sources: &[SourceId]) -> Result<(), BackendError> {
+        if self.started {
+            return Err(BackendError::AlreadyStarted);
+        }
+        let factory = self.factory.take().ok_or(BackendError::AlreadyStarted)?;
+        let evt_tx = self.pending_evt_tx.take().ok_or(BackendError::AlreadyStarted)?;
+        let (cmd_tx, cmd_rx) = mpsc::channel();
+        let (ready_tx, ready_rx) = mpsc::channel::<Result<(), String>>();
+        let shared = Arc::clone(&self.shared);
+        let cfg = self.cfg.clone();
+        let join = thread::Builder::new()
+            .name("conv-moonshine-worker".into())
+            .spawn(move || {
+                let mut w = Worker::new(factory, cfg, shared, evt_tx);
+                match w.open_engine() {
+                    Ok(()) => {
+                        let _ = ready_tx.send(Ok(()));
+                        w.run(cmd_rx);
+                    }
+                    Err(e) => {
+                        let _ = ready_tx.send(Err(e));
+                    }
+                }
+            })
+            .map_err(|e| BackendError::Other(format!("spawn worker: {e}")))?;
+        match ready_rx.recv() {
+            Ok(Ok(())) => {
+                self.shared.alive.store(true, Ordering::SeqCst);
+                self.cmd_tx = Some(cmd_tx);
+                self.join = Some(join);
+                self.started = true;
+                Ok(())
+            }
+            Ok(Err(e)) => {
+                let _ = join.join();
+                Err(BackendError::Load(e))
+            }
+            Err(_) => Err(BackendError::Other("worker died during start".into())),
+        }
+    }
+
+    fn feed(&mut self, src: SourceId, pcm: &[f32], session_ms: u64) -> Result<(), BackendError> {
+        if !self.started {
+            return Err(BackendError::NotStarted);
+        }
+        if !self.shared.alive.load(Ordering::SeqCst) {
+            return Err(BackendError::Stopped);
+        }
+        self.shared.inbox[ix(src)].push(AudioBlock { src, session_ms, samples: pcm.into() });
+        Ok(())
+    }
+
+    fn poll(&mut self, out: &mut Vec<BackendEvent>) {
+        if let Some(rx) = &self.evt_rx {
+            while let Ok(e) = rx.try_recv() {
+                out.push(e);
+            }
+        }
+    }
+
+    fn recycle(&mut self, _reason: RecycleReason) -> Result<RecycleReport, BackendError> {
+        Err(BackendError::Unsupported("recycle"))
+    }
+
+    fn private_bytes(&self) -> u64 {
+        sysmem::private_bytes()
+    }
+
+    fn stop(&mut self) -> Result<(), BackendError> {
+        if !self.started {
+            return Ok(());
+        }
+        if let Some(tx) = self.cmd_tx.take() {
+            let _ = tx.send(Cmd::Stop);
+        }
+        if let Some(j) = self.join.take() {
+            let _ = j.join();
+        }
+        self.shared.alive.store(false, Ordering::SeqCst);
+        self.started = false;
+        Ok(())
+    }
+}
+
+impl Drop for InProcBackend {
+    fn drop(&mut self) {
+        let _ = self.stop();
+    }
+}
+
+struct Worker {
+    factory: EngineFactory,
+    cfg: InProcConfig,
+    shared: Arc<Shared>,
+    evt_tx: Sender<BackendEvent>,
+    engine: Option<Box<dyn Engine>>,
+    tracks: [Track; 2],
+    since_poll: [usize; 2],
+}
+
+impl Worker {
+    fn new(factory: EngineFactory, cfg: InProcConfig, shared: Arc<Shared>, evt_tx: Sender<BackendEvent>) -> Self {
+        Self { factory, cfg, shared, evt_tx, engine: None, tracks: Default::default(), since_poll: [0; 2] }
+    }
+
+    fn emit(&self, e: BackendEvent) {
+        let _ = self.evt_tx.send(e);
+    }
+
+    fn open_engine(&mut self) -> Result<(), String> {
+        let e = (self.factory)()?;
+        self.engine = Some(e);
+        for t in self.tracks.iter_mut() {
+            t.reset_stream();
+        }
+        self.since_poll = [0; 2];
+        Ok(())
+    }
+
+    fn feed_block(&mut self, b: &AudioBlock) -> Result<(), String> {
+        let i = ix(b.src);
+        self.tracks[i].map.note_block(b.session_ms, b.samples.len());
+        let eng = self.engine.as_mut().ok_or("engine closed")?;
+        eng.feed(b.src, &b.samples)?;
+        self.since_poll[i] += 1;
+        if self.since_poll[i] >= self.cfg.poll_every_blocks.max(1) {
+            self.since_poll[i] = 0;
+            self.poll_src(b.src, false)?;
+        }
+        Ok(())
+    }
+
+    fn poll_src(&mut self, src: SourceId, finalize: bool) -> Result<(), String> {
+        let i = ix(src);
+        if self.tracks[i].finalized {
+            return Ok(());
+        }
+        let eng = self.engine.as_mut().ok_or("engine closed")?;
+        let mut lines = Vec::new();
+        eng.poll(src, finalize, &mut lines)?;
+        let mut evs = Vec::new();
+        self.tracks[i].lines_to_events(src, &lines, &mut evs);
+        if finalize {
+            self.tracks[i].finalized = true;
+        }
+        for e in evs {
+            self.emit(e);
+        }
+        Ok(())
+    }
+
+    fn pop_next(&self) -> Option<AudioBlock> {
+        // Alternate, oldest-first is unnecessary: streams are independent.
+        for s in SRCS {
+            if let Some(b) = self.shared.inbox[ix(s)].pop() {
+                return Some(b);
+            }
+        }
+        None
+    }
+
+    fn note_depth(&self) {
+        let d: usize = self.shared.inbox.iter().map(|q| q.depth_blocks()).sum();
+        self.shared.max_depth.fetch_max(d, Ordering::Relaxed);
+    }
+
+    fn run(&mut self, cmd_rx: Receiver<Cmd>) {
+        loop {
+            match cmd_rx.try_recv() {
+                Ok(Cmd::Stop) | Err(TryRecvError::Disconnected) => break,
+                Err(TryRecvError::Empty) => {}
+            }
+            self.note_depth();
+            match self.pop_next() {
+                Some(b) => {
+                    if let Err(e) = self.feed_block(&b) {
+                        self.emit(BackendEvent::Fatal(e));
+                        self.shared.alive.store(false, Ordering::SeqCst);
+                        self.shutdown(false);
+                        return;
+                    }
+                }
+                None => thread::sleep(Duration::from_millis(5)),
+            }
+        }
+        self.shutdown(true);
+    }
+
+    /// Drain backlog (bounded), finalize both streams, free everything. Worker thread only.
+    fn shutdown(&mut self, drain: bool) {
+        self.shared.alive.store(false, Ordering::SeqCst);
+        if drain && self.engine.is_some() {
+            let deadline = Instant::now() + self.cfg.drain_cap;
+            while let Some(b) = self.pop_next() {
+                if Instant::now() >= deadline {
+                    self.record_tail_gap(Some(b));
+                    break;
+                }
+                if self.feed_block(&b).is_err() {
+                    break;
+                }
+            }
+            for s in SRCS {
+                let _ = self.poll_src(s, true);
+            }
+        }
+        if let Some(mut e) = self.engine.take() {
+            e.close();
+        }
+    }
+
+    /// Everything still queued becomes one explicit gap per source.
+    fn record_tail_gap(&mut self, first: Option<AudioBlock>) {
+        let mut per: [(Option<u64>, u64); 2] = [(None, 0); 2];
+        let mut add = |b: AudioBlock| {
+            let i = ix(b.src);
+            per[i].0.get_or_insert(b.session_ms);
+            per[i].1 += b.samples.len() as u64 * 1000 / 16_000;
+        };
+        if let Some(b) = first {
+            add(b);
+        }
+        while let Some(b) = self.pop_next() {
+            add(b);
+        }
+        for (i, src) in SRCS.iter().enumerate() {
+            if let (Some(at), len) = per[i] {
+                self.emit(BackendEvent::Gap { src: *src, at_ms: at, len_ms: len, cause: "stop: backlog not drained".into() });
+            }
+        }
+    }
+}
+
+// ---------- real engine ----------
+
+const OPTIONS: &[(&str, &str)] = &[("return_audio_data", "false"), ("identify_speakers", "false")];
+
+pub fn moonshine_factory(model_dir: PathBuf, arch: u32) -> EngineFactory {
+    let mut api: Option<Arc<MoonshineApi>> = None;
+    Box::new(move || {
+        if api.is_none() {
+            api = Some(Arc::new(MoonshineApi::load()?));
+        }
+        let eng = MoonshineEngine::open(Arc::clone(api.as_ref().unwrap()), &model_dir, arch)?;
+        Ok(Box::new(eng) as Box<dyn Engine>)
+    })
+}
+
+pub(crate) struct MoonshineEngine {
+    api: Arc<MoonshineApi>,
+    handle: i32,
+    streams: [Option<i32>; 2],
+    closed: bool,
+}
+
+impl MoonshineEngine {
+    pub(crate) fn open(api: Arc<MoonshineApi>, model_dir: &std::path::Path, arch: u32) -> Result<Self, String> {
+        let handle = api.open_handle(model_dir, arch, OPTIONS)?;
+        let mut eng = Self { api, handle, streams: [None, None], closed: false };
+        for s in SRCS {
+            let sh = unsafe { (eng.api.create_stream)(eng.handle, 0) };
+            if sh < 0 {
+                let m = eng.api.err_msg(sh);
+                eng.close();
+                return Err(format!("create_stream: {m}"));
+            }
+            eng.streams[ix(s)] = Some(sh);
+            let rc = unsafe { (eng.api.start_stream)(eng.handle, sh) };
+            if rc < 0 {
+                let m = eng.api.err_msg(rc);
+                eng.close();
+                return Err(format!("start_stream: {m}"));
+            }
+        }
+        Ok(eng)
+    }
+}
+
+impl Engine for MoonshineEngine {
+    fn feed(&mut self, src: SourceId, pcm: &[f32]) -> Result<(), String> {
+        let sh = self.streams[ix(src)].ok_or("stream finalized")?;
+        let rc = unsafe {
+            (self.api.add_audio_to_stream)(self.handle, sh, pcm.as_ptr(), pcm.len() as u64, 16_000, 0)
+        };
+        if rc < 0 {
+            return Err(self.api.err_msg(rc));
+        }
+        Ok(())
+    }
+
+    fn poll(&mut self, src: SourceId, finalize: bool, out: &mut Vec<EngineLine>) -> Result<(), String> {
+        let sh = self.streams[ix(src)].ok_or("stream finalized")?;
+        if finalize {
+            let rc = unsafe { (self.api.stop_stream)(self.handle, sh) };
+            if rc < 0 {
+                return Err(self.api.err_msg(rc));
+            }
+        }
+        let mut ptr: *mut crate::moonshine::TranscriptC = std::ptr::null_mut();
+        let rc = unsafe { (self.api.transcribe_stream)(self.handle, sh, 0, &mut ptr) };
+        let res = if rc < 0 {
+            Err(self.api.err_msg(rc))
+        } else {
+            for l in unsafe { extract_transcript_text_lines(ptr) } {
+                out.push(EngineLine { id: l.0, text: l.1, start_s: l.2, dur_s: l.3, complete: l.4 });
+            }
+            Ok(())
+        };
+        if finalize {
+            // Never restart a stopped stream: free it; a recycle creates a fresh one.
+            unsafe {
+                let _ = (self.api.free_stream)(self.handle, sh);
+            }
+            self.streams[ix(src)] = None;
+        }
+        res
+    }
+
+    fn close(&mut self) {
+        if self.closed {
+            return;
+        }
+        self.closed = true;
+        for s in self.streams.iter_mut() {
+            if let Some(sh) = s.take() {
+                unsafe {
+                    let _ = (self.api.stop_stream)(self.handle, sh);
+                    let _ = (self.api.free_stream)(self.handle, sh);
+                }
+            }
+        }
+        unsafe {
+            (self.api.free_transcriber)(self.handle);
+        }
+    }
+}
+
+impl Drop for MoonshineEngine {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+// ---------- test support ----------
+
+#[cfg(test)]
+pub(crate) mod fake_engine {
+    use super::*;
+    use std::sync::Mutex;
+    use std::thread::ThreadId;
+
+    #[derive(Default)]
+    pub struct Log {
+        pub opens: u32,
+        pub closes: u32,
+        pub frees_after_finalize: u32,
+        pub feeds: [u64; 2],
+        pub threads: HashSet<ThreadId>,
+        pub fed_after_finalize: u32,
+        pub open_failures_left: u32,
+    }
+
+    pub struct FakeEngine {
+        log: Arc<Mutex<Log>>,
+        fed_ms: [u64; 2],
+        done_lines: [u64; 2],
+        finalized: [bool; 2],
+        closed: bool,
+    }
+
+    pub fn factory(log: Arc<Mutex<Log>>) -> EngineFactory {
+        Box::new(move || {
+            let mut l = log.lock().unwrap();
+            l.threads.insert(thread::current().id());
+            if l.open_failures_left > 0 {
+                l.open_failures_left -= 1;
+                return Err("injected open failure".into());
+            }
+            l.opens += 1;
+            drop(l);
+            Ok(Box::new(FakeEngine { log: Arc::clone(&log), fed_ms: [0; 2], done_lines: [0; 2], finalized: [false; 2], closed: false }) as Box<dyn Engine>)
+        })
+    }
+
+    impl Engine for FakeEngine {
+        fn feed(&mut self, src: SourceId, pcm: &[f32]) -> Result<(), String> {
+            let mut l = self.log.lock().unwrap();
+            l.threads.insert(thread::current().id());
+            if self.finalized[ix(src)] {
+                l.fed_after_finalize += 1;
+                return Err("fed finalized stream".into());
+            }
+            l.feeds[ix(src)] += pcm.len() as u64;
+            self.fed_ms[ix(src)] += pcm.len() as u64 / 16;
+            Ok(())
+        }
+        fn poll(&mut self, src: SourceId, finalize: bool, out: &mut Vec<EngineLine>) -> Result<(), String> {
+            let mut l = self.log.lock().unwrap();
+            l.threads.insert(thread::current().id());
+            let i = ix(src);
+            // One complete line per full second fed; the remainder is an in-progress line.
+            let full = self.fed_ms[i] / 1000;
+            for n in 0..full {
+                out.push(EngineLine { id: n, text: format!("{}-{}", src.as_str(), n), start_s: n as f32, dur_s: 1.0, complete: true });
+            }
+            let rem = self.fed_ms[i] % 1000;
+            if rem > 0 {
+                out.push(EngineLine {
+                    id: full,
+                    text: format!("{}-{}", src.as_str(), full),
+                    start_s: full as f32,
+                    dur_s: rem as f32 / 1000.0,
+                    complete: finalize,
+                });
+            }
+            self.done_lines[i] = full;
+            if finalize {
+                self.finalized[i] = true;
+                l.frees_after_finalize += 1;
+            }
+            Ok(())
+        }
+        fn close(&mut self) {
+            if !self.closed {
+                self.closed = true;
+                let mut l = self.log.lock().unwrap();
+                l.threads.insert(thread::current().id());
+                l.closes += 1;
+            }
+        }
+    }
+
+    impl Drop for FakeEngine {
+        fn drop(&mut self) {
+            self.close();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fake_engine::{factory, Log};
+    use super::*;
+    use std::sync::Mutex;
+
+    fn speech_block(n: usize) -> Vec<f32> {
+        vec![0.1; n]
+    }
+
+    fn collect(b: &mut InProcBackend) -> Vec<BackendEvent> {
+        let mut v = Vec::new();
+        b.poll(&mut v);
+        v
+    }
+
+    #[test]
+    fn timemap_continuous_and_gap() {
+        let mut m = TimeMap::default();
+        m.note_block(5000, 1600);
+        m.note_block(5100, 1600);
+        assert_eq!(m.to_session(0), 5000);
+        assert_eq!(m.to_session(150), 5150);
+        // 3 s gap in session time: new anchor at stream 200 ms.
+        m.note_block(8200, 1600);
+        assert_eq!(m.to_session(199), 5199);
+        assert_eq!(m.to_session(250), 8250);
+        assert_eq!(m.to_session(0), 5000);
+    }
+
+    #[test]
+    fn small_jitter_does_not_reanchor() {
+        let mut m = TimeMap::default();
+        m.note_block(1000, 1600);
+        m.note_block(1100 + 40, 1600);
+        assert_eq!(m.to_session(100), 1100);
+    }
+
+    #[test]
+    fn finals_get_session_time_and_are_not_duplicated() {
+        let log = Arc::new(Mutex::new(Log::default()));
+        let mut b = InProcBackend::with_factory(factory(Arc::clone(&log)), InProcConfig::default());
+        b.start(&[SourceId::Me, SourceId::Others]).unwrap();
+        // 3 s of Me starting at session 10_000 ms.
+        for i in 0..30u64 {
+            b.feed(SourceId::Me, &speech_block(1600), 10_000 + i * 100).unwrap();
+        }
+        b.stop().unwrap();
+        let finals: Vec<_> = collect(&mut b)
+            .into_iter()
+            .filter_map(|e| match e {
+                BackendEvent::Final { src, text, start_ms, end_ms } => Some((src, text, start_ms, end_ms)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(finals.len(), 3, "{finals:?}");
+        assert_eq!(finals[0], (SourceId::Me, "me-0".to_string(), 10_000, 11_000));
+        assert_eq!(finals[2].2, 12_000);
+        let l = log.lock().unwrap();
+        assert_eq!(l.opens, 1);
+        assert_eq!(l.closes, 1);
+        assert_eq!(l.fed_after_finalize, 0);
+    }
+
+    #[test]
+    fn all_engine_calls_run_on_one_dedicated_thread() {
+        let log = Arc::new(Mutex::new(Log::default()));
+        let mut b = InProcBackend::with_factory(factory(Arc::clone(&log)), InProcConfig::default());
+        b.start(&[SourceId::Me, SourceId::Others]).unwrap();
+        for i in 0..20u64 {
+            b.feed(SourceId::Me, &speech_block(1600), i * 100).unwrap();
+            b.feed(SourceId::Others, &speech_block(1600), i * 100).unwrap();
+        }
+        b.stop().unwrap();
+        let l = log.lock().unwrap();
+        assert_eq!(l.threads.len(), 1, "engine touched from several threads");
+        assert!(!l.threads.contains(&thread::current().id()));
+    }
+
+    #[test]
+    fn drop_frees_the_engine_without_explicit_stop() {
+        let log = Arc::new(Mutex::new(Log::default()));
+        {
+            let mut b = InProcBackend::with_factory(factory(Arc::clone(&log)), InProcConfig::default());
+            b.start(&[SourceId::Me]).unwrap();
+            b.feed(SourceId::Me, &speech_block(1600), 0).unwrap();
+        }
+        let l = log.lock().unwrap();
+        assert_eq!(l.opens, 1);
+        assert_eq!(l.closes, 1);
+        assert_eq!(l.frees_after_finalize, 2, "both streams freed after finalize");
+    }
+
+    #[test]
+    fn open_failure_surfaces_from_start() {
+        let log = Arc::new(Mutex::new(Log { open_failures_left: 1, ..Default::default() }));
+        let mut b = InProcBackend::with_factory(factory(Arc::clone(&log)), InProcConfig::default());
+        assert!(matches!(b.start(&[SourceId::Me]), Err(BackendError::Load(_))));
+        assert_eq!(log.lock().unwrap().opens, 0);
+    }
+
+    #[test]
+    fn feed_before_start_and_after_stop_is_an_error() {
+        let log = Arc::new(Mutex::new(Log::default()));
+        let mut b = InProcBackend::with_factory(factory(log), InProcConfig::default());
+        assert_eq!(b.feed(SourceId::Me, &[0.0], 0), Err(BackendError::NotStarted));
+        b.start(&[SourceId::Me]).unwrap();
+        b.stop().unwrap();
+        assert!(b.feed(SourceId::Me, &[0.0], 0).is_err());
+    }
+
+    #[test]
+    fn stop_with_expired_drain_cap_records_tail_gap() {
+        let log = Arc::new(Mutex::new(Log::default()));
+        let cfg = InProcConfig { poll_every_blocks: 4, drain_cap: Duration::from_millis(0) };
+        let mut b = InProcBackend::with_factory(factory(log), cfg);
+        b.start(&[SourceId::Me]).unwrap();
+        // Stop is queued before the worker can consume a large burst.
+        for i in 0..200u64 {
+            b.feed(SourceId::Me, &speech_block(1600), i * 100).unwrap();
+        }
+        b.stop().unwrap();
+        let evs = collect(&mut b);
+        let gap_ms: u64 = evs
+            .iter()
+            .filter_map(|e| if let BackendEvent::Gap { len_ms, .. } = e { Some(*len_ms) } else { None })
+            .sum();
+        let finals = evs.iter().filter(|e| matches!(e, BackendEvent::Final { .. })).count();
+        // Whatever was not fed is accounted as a gap, never silently lost.
+        assert!(gap_ms > 0 || finals >= 19, "gap_ms={gap_ms} finals={finals}");
+    }
+}

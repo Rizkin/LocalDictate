@@ -79,18 +79,18 @@ type FnAddAudioToStream =
     unsafe extern "C" fn(i32, i32, *const c_float, u64, i32, u32) -> i32;
 type FnTranscribeStream = unsafe extern "C" fn(i32, i32, u32, *mut *mut TranscriptC) -> i32;
 
-struct MoonshineApi {
+pub(crate) struct MoonshineApi {
     module: HMODULE,
-    error_to_string: FnErrorToString,
-    load_from_files: FnLoadFromFiles,
-    free_transcriber: FnFreeTranscriber,
-    transcribe_without_streaming: FnTranscribeNoStream,
-    create_stream: FnCreateStream,
-    free_stream: FnFreeStream,
-    start_stream: FnStartStream,
-    stop_stream: FnStopStream,
-    add_audio_to_stream: FnAddAudioToStream,
-    transcribe_stream: FnTranscribeStream,
+    pub(crate) error_to_string: FnErrorToString,
+    pub(crate) load_from_files: FnLoadFromFiles,
+    pub(crate) free_transcriber: FnFreeTranscriber,
+    pub(crate) transcribe_without_streaming: FnTranscribeNoStream,
+    pub(crate) create_stream: FnCreateStream,
+    pub(crate) free_stream: FnFreeStream,
+    pub(crate) start_stream: FnStartStream,
+    pub(crate) stop_stream: FnStopStream,
+    pub(crate) add_audio_to_stream: FnAddAudioToStream,
+    pub(crate) transcribe_stream: FnTranscribeStream,
 }
 
 unsafe impl Send for MoonshineApi {}
@@ -106,7 +106,7 @@ impl Drop for MoonshineApi {
     }
 }
 
-unsafe fn load_sym<T>(module: HMODULE, name: &[u8]) -> Result<T, String> {
+pub(crate) unsafe fn load_sym<T>(module: HMODULE, name: &[u8]) -> Result<T, String> {
     let sym = GetProcAddress(module, name.as_ptr());
     match sym {
         Some(f) => Ok(std::mem::transmute_copy(&f)),
@@ -202,7 +202,7 @@ pub fn resolve_moonshine_model_dir(explicit: Option<&str>) -> PathBuf {
 }
 
 impl MoonshineApi {
-    fn load() -> Result<Self, String> {
+    pub(crate) fn load() -> Result<Self, String> {
         let dll_path = resolve_moonshine_dll_path();
         let wide: Vec<u16> = dll_path
             .as_os_str()
@@ -245,7 +245,45 @@ impl MoonshineApi {
         }
     }
 
-    fn err_msg(&self, code: i32) -> String {
+    /// Load a transcriber handle with `moonshine_option_t` key/value pairs
+    /// (e.g. `return_audio_data=false`, `identify_speakers=false`).
+    pub(crate) fn open_handle(
+        &self,
+        model_dir: &Path,
+        arch: u32,
+        options: &[(&str, &str)],
+    ) -> Result<i32, String> {
+        let path_c = CString::new(model_dir.to_string_lossy().as_bytes())
+            .map_err(|e| format!("Invalid model path NUL byte: {e}"))?;
+        let owned: Vec<(CString, CString)> = options
+            .iter()
+            .map(|(k, v)| {
+                Ok((
+                    CString::new(*k).map_err(|e| e.to_string())?,
+                    CString::new(*v).map_err(|e| e.to_string())?,
+                ))
+            })
+            .collect::<Result<_, String>>()?;
+        let raw: Vec<TranscriberOptionC> = owned
+            .iter()
+            .map(|(k, v)| TranscriberOptionC { name: k.as_ptr(), value: v.as_ptr() })
+            .collect();
+        let handle = unsafe {
+            (self.load_from_files)(
+                path_c.as_ptr(),
+                arch,
+                if raw.is_empty() { std::ptr::null() } else { raw.as_ptr() },
+                raw.len() as u64,
+                MOONSHINE_HEADER_VERSION,
+            )
+        };
+        if handle < 0 {
+            return Err(format!("Failed to load Moonshine transcriber: {}", self.err_msg(handle)));
+        }
+        Ok(handle)
+    }
+
+    pub(crate) fn err_msg(&self, code: i32) -> String {
         unsafe {
             let ptr = (self.error_to_string)(code);
             if ptr.is_null() {
@@ -257,7 +295,7 @@ impl MoonshineApi {
     }
 }
 
-unsafe fn extract_transcript_text(ptr: *mut TranscriptC) -> String {
+pub(crate) unsafe fn extract_transcript_text(ptr: *mut TranscriptC) -> String {
     if ptr.is_null() {
         return String::new();
     }
@@ -276,6 +314,27 @@ unsafe fn extract_transcript_text(ptr: *mut TranscriptC) -> String {
         }
     }
     parts.join(" ")
+}
+
+/// (id, text, start_s, duration_s, is_complete) for every line in the transcript.
+pub(crate) unsafe fn extract_transcript_text_lines(ptr: *mut TranscriptC) -> Vec<(u64, String, f32, f32, bool)> {
+    let mut out = Vec::new();
+    if ptr.is_null() {
+        return out;
+    }
+    let transcript = &*ptr;
+    if transcript.lines.is_null() || transcript.line_count == 0 {
+        return out;
+    }
+    for line in std::slice::from_raw_parts(transcript.lines, transcript.line_count as usize) {
+        let text = if line.text.is_null() {
+            String::new()
+        } else {
+            CStr::from_ptr(line.text).to_string_lossy().into_owned()
+        };
+        out.push((line.id, text, line.start_time, line.duration, line.is_complete != 0));
+    }
+    out
 }
 
 struct TranscriberInner {
@@ -547,6 +606,12 @@ impl MoonshineTranscriber {
         }
     }
 
+    /// Free the model handle (and any dictation stream) but keep the DLL mapped, so a
+    /// later `load()` is cheap. Used to avoid two resident models during Conversation Mode.
+    pub fn unload(&self) {
+        self.close();
+    }
+
     pub fn close(&self) {
         if let Ok(mut guard) = self.inner.lock() {
             free_stream_locked(&mut guard, true);
@@ -593,6 +658,31 @@ mod tests {
         assert_eq!(size_of::<TranscriptLineC>(), 88);
         assert_eq!(size_of::<TranscriptC>(), 16);
         assert_eq!(size_of::<TranscriberOptionC>(), 16);
+    }
+
+    #[test]
+    fn unload_when_not_loaded_is_a_noop() {
+        let tr = MoonshineTranscriber::new(Some("Z:/definitely/missing"), DEFAULT_MODEL_ARCH);
+        assert!(!tr.is_loaded());
+        tr.unload();
+        tr.unload();
+        assert!(!tr.is_loaded());
+        assert!(tr.load().is_err());
+    }
+
+    #[test]
+    fn unload_frees_handle_and_load_recovers() {
+        let tr = MoonshineTranscriber::new(None, DEFAULT_MODEL_ARCH);
+        if !tr.is_model_ready() || std::env::var("LOCALDICTATE_MOONSHINE_DLL").is_err() {
+            return; // needs model + staged DLLs (see R04 stage dir); skipped otherwise
+        }
+        tr.load().unwrap();
+        assert!(tr.is_loaded());
+        tr.unload();
+        assert!(!tr.is_loaded());
+        tr.load().unwrap();
+        assert!(tr.is_loaded());
+        tr.close();
     }
 
     #[test]

@@ -4,7 +4,8 @@
 use super::clock::{samples_to_ms, SessionClock, SourceClock, RATE_HZ};
 use super::queue::{AudioBlock, BoundedAudioQueue, SourceId};
 use crate::mic_guard::{classify_mic_open_error, DigitalSilenceGuard, MIC_BLOCK_MESSAGE};
-use crate::audio::{cpal_device_name, candidate_input_devices, downmix_to_mono_f32, LinearResampler};
+use super::resample::{new_default_resampler, Resampler};
+use crate::audio::{cpal_device_name, candidate_input_devices, downmix_to_mono_f32};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{SampleFormat, StreamConfig};
 use std::sync::mpsc;
@@ -83,12 +84,13 @@ pub fn note_glitch(slot: &StateSlot) {
 /// blocks -> stamped -> queue.
 pub struct SourcePipe {
     src: SourceId,
-    resampler: LinearResampler,
+    resampler: Box<dyn Resampler>,
     clock: SourceClock,
     queue: Arc<BoundedAudioQueue>,
     scratch: Vec<f32>,
     resampled: Vec<f32>,
     anchored: bool,
+    native_rate: u32,
     /// Microphone sources only. Loopback yields exact zeros legitimately.
     guard: Option<DigitalSilenceGuard>,
     guard_change: Option<bool>,
@@ -98,12 +100,13 @@ impl SourcePipe {
     pub fn new(src: SourceId, native_rate: u32, queue: Arc<BoundedAudioQueue>) -> Self {
         Self {
             src,
-            resampler: LinearResampler::new(native_rate, RATE_HZ as u32),
+            resampler: new_default_resampler(native_rate, RATE_HZ as u32),
             clock: SourceClock::new(0),
             queue,
             scratch: Vec::with_capacity(BLOCK_SAMPLES * 2),
             resampled: Vec::new(),
             anchored: false,
+            native_rate: native_rate.max(1),
             guard: (src == SourceId::Me).then(|| DigitalSilenceGuard::new(native_rate)),
             guard_change: None,
         }
@@ -126,6 +129,14 @@ impl SourcePipe {
     }
 
     pub fn feed_mono(&mut self, mono: &[f32], wall_now_ms: u64) {
+        // Anchor the sample clock to the first callback's capture time (device-open
+        // latency would otherwise look like a gap on every callback). Uses the native
+        // callback duration: resampler look-ahead makes the first output shorter.
+        if !self.anchored && !mono.is_empty() {
+            let native_ms = mono.len() as u64 * 1000 / self.native_rate as u64;
+            self.clock = SourceClock::new(wall_now_ms.saturating_sub(native_ms));
+            self.anchored = true;
+        }
         self.resampled.clear();
         self.resampler.process(mono, &mut self.resampled);
         let incoming = std::mem::take(&mut self.resampled);
@@ -134,12 +145,6 @@ impl SourcePipe {
             return;
         }
         let in_ms = samples_to_ms(incoming.len() as u64);
-        // Anchor the sample clock to the first callback's capture time (device-open
-        // latency would otherwise look like a gap on every callback).
-        if !self.anchored {
-            self.clock = SourceClock::new(wall_now_ms.saturating_sub(in_ms));
-            self.anchored = true;
-        }
         // Callbacks paused (e.g. loopback silence) with a partial block pending:
         // close the partial at its own sample-clock end before the gap.
         if !self.scratch.is_empty() {
