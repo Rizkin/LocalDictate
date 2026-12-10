@@ -390,8 +390,10 @@ fn build_settings_state_json(app: &LocalDictateApp) -> serde_json::Value {
         );
     }
 
-    let model_info = EngineKind::from_id(&cfg.engine).info(cfg.model_arch);
-    let model_path = app.engine().describe();
+    let engine = app.engine();
+    let kind = engine.kind();
+    let model_info = kind.info(cfg.model_arch);
+    let model_path = engine.describe();
 
     serde_json::json!({
         "status": status,
@@ -401,11 +403,10 @@ fn build_settings_state_json(app: &LocalDictateApp) -> serde_json::Value {
         "config": cfg_val,
         "devices": ui_devices,
         "model": {
-            "name": EngineKind::from_id(&cfg.engine).label(),
-            "engine": EngineKind::from_id(&cfg.engine).id(),
+            "name": kind.label(),
+            "engine": kind.id(),
             "engines": EngineKind::ALL.iter().map(|k| serde_json::json!({"id": k.id(), "label": k.label()})).collect::<Vec<_>>(),
-            "locked_modes": locked_modes(EngineKind::from_id(&cfg.engine)),
-            "arch": cfg.model_arch,
+            "locked_modes": locked_modes(kind),
             "arch_label": model_info.arch_label,
             "runtime_label": model_info.runtime_label,
             "mode_label": model_info.mode_label,

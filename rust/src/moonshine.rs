@@ -161,6 +161,18 @@ pub fn resolve_moonshine_dll_path() -> PathBuf {
 
 pub const MOONSHINE_FOLDER: &str = "small-streaming-en";
 
+fn moonshine_files_ready(dir: &Path) -> bool {
+    dir.join("tokenizer.bin").is_file()
+        && std::fs::read_dir(dir).is_ok_and(|entries| {
+            entries.flatten().any(|entry| {
+                let path = entry.path();
+                path.is_file() && path.extension().and_then(|s| s.to_str()).is_some_and(|ext| {
+                    ext.eq_ignore_ascii_case("ort") || ext.eq_ignore_ascii_case("onnx")
+                })
+            })
+        })
+}
+
 pub fn resolve_moonshine_model_dir(explicit: Option<&str>) -> PathBuf {
     resolve_moonshine_model_dir_in(explicit, "")
 }
@@ -178,14 +190,14 @@ pub fn resolve_moonshine_model_dir_in(explicit: Option<&str>, models_dir: &str) 
             return PathBuf::from(env_dir);
         }
     }
-    if let Some(found) = crate::config::existing_model_folder(models_dir, MOONSHINE_FOLDER) {
+    if let Some(found) = crate::config::existing_model_folder(models_dir, MOONSHINE_FOLDER, moonshine_files_ready) {
         return found;
     }
     // Installer layout: <install dir>\models\small-streaming-en
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             let bundled = dir.join("models").join("small-streaming-en");
-            if bundled.is_dir() {
+            if moonshine_files_ready(&bundled) {
                 return bundled;
             }
         }
@@ -199,7 +211,7 @@ pub fn resolve_moonshine_model_dir_in(explicit: Option<&str>, models_dir: &str) 
             .join("model")
             .join("small-streaming-en")
             .join("quantized_26_11_02");
-        if cached.is_dir() {
+        if moonshine_files_ready(&cached) {
             return cached;
         }
     }
@@ -407,24 +419,7 @@ impl MoonshineTranscriber {
     }
 
     pub fn is_model_ready(&self) -> bool {
-        if !self.model_path.is_dir() {
-            return false;
-        }
-        let has_tokenizer = self.model_path.join("tokenizer.bin").is_file();
-        if !has_tokenizer {
-            return false;
-        }
-        if let Ok(entries) = std::fs::read_dir(&self.model_path) {
-            for entry in entries.flatten() {
-                let p = entry.path();
-                if let Some(ext) = p.extension().and_then(|s| s.to_str()) {
-                    if ext.eq_ignore_ascii_case("ort") || ext.eq_ignore_ascii_case("onnx") {
-                        return true;
-                    }
-                }
-            }
-        }
-        false
+        moonshine_files_ready(&self.model_path)
     }
 
     pub fn load(&self) -> Result<(), String> {

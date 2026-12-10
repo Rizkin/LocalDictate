@@ -50,14 +50,18 @@ pub fn effective_models_dir(setting: &str) -> PathBuf {
     }
 }
 
-fn existing_in(roots: &[&Path], folder: &str) -> Option<PathBuf> {
-    roots.iter().map(|r| r.join(folder)).find(|p| p.is_dir())
+fn existing_in(roots: &[&Path], folder: &str, ready: impl Fn(&Path) -> bool) -> Option<PathBuf> {
+    roots.iter().map(|r| r.join(folder)).find(|p| ready(p))
 }
 
-/// `<models_dir>\<folder>` if it exists, else the legacy `C:` copy if only that exists.
-pub fn existing_model_folder(models_dir: &str, folder: &str) -> Option<PathBuf> {
+/// Prefer the configured root when it has usable model files, then try the legacy root.
+pub fn existing_model_folder(
+    models_dir: &str,
+    folder: &str,
+    ready: impl Fn(&Path) -> bool,
+) -> Option<PathBuf> {
     let primary = effective_models_dir(models_dir);
-    existing_in(&[&primary, &legacy_models_dir()], folder)
+    existing_in(&[&primary, &legacy_models_dir()], folder, ready)
 }
 
 /// Where a model folder should live (and be downloaded to): always under `models_dir`.
@@ -337,10 +341,12 @@ mod tests {
         let (a, b) = (t.join("a"), t.join("b"));
         std::fs::create_dir_all(a.join("m")).unwrap();
         std::fs::create_dir_all(b.join("m")).unwrap();
-        assert_eq!(existing_in(&[&a, &b], "m"), Some(a.join("m")));
-        std::fs::remove_dir_all(a.join("m")).unwrap();
-        assert_eq!(existing_in(&[&a, &b], "m"), Some(b.join("m")));
-        assert_eq!(existing_in(&[&a, &b], "nope"), None);
+        let ready = |dir: &Path| dir.join("model.bin").is_file();
+        std::fs::write(b.join("m/model.bin"), [0]).unwrap();
+        assert_eq!(existing_in(&[&a, &b], "m", ready), Some(b.join("m")));
+        std::fs::write(a.join("m/model.bin"), [0]).unwrap();
+        assert_eq!(existing_in(&[&a, &b], "m", ready), Some(a.join("m")));
+        assert_eq!(existing_in(&[&a, &b], "nope", ready), None);
         let _ = std::fs::remove_dir_all(&t);
     }
 

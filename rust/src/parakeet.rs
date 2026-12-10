@@ -31,13 +31,13 @@ pub fn resolve_parakeet_dir_in(explicit: &str, models_dir: &str) -> PathBuf {
             return PathBuf::from(env_dir);
         }
     }
-    if let Some(found) = crate::config::existing_model_folder(models_dir, PARAKEET_FOLDER) {
+    if let Some(found) = crate::config::existing_model_folder(models_dir, PARAKEET_FOLDER, |dir| find_files(dir).is_some()) {
         return found;
     }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             let bundled = dir.join("models").join(PARAKEET_FOLDER);
-            if bundled.is_dir() {
+            if find_files(&bundled).is_some() {
                 return bundled;
             }
         }

@@ -43,13 +43,17 @@ pub fn resolve_model_dir_in(explicit: &str, models_dir: &str) -> PathBuf {
     if let Some(p) = env_path("LOCALDICTATE_WHISPER_MODEL_DIR") {
         return p;
     }
-    if let Some(p) = crate::config::existing_model_folder(models_dir, MODEL_FOLDER) {
+    if let Some(p) = crate::config::existing_model_folder(models_dir, MODEL_FOLDER, has_model_file) {
         return p;
     }
-    if let Some(p) = exe_dir().map(|d| d.join("models").join(MODEL_FOLDER)).filter(|p| p.is_dir()) {
+    if let Some(p) = exe_dir().map(|d| d.join("models").join(MODEL_FOLDER)).filter(|p| has_model_file(p)) {
         return p;
     }
     crate::config::model_folder(models_dir, MODEL_FOLDER)
+}
+
+fn has_model_file(dir: &Path) -> bool {
+    dir.join("model.bin").is_file()
 }
 
 fn resolve_script() -> Option<PathBuf> {
@@ -164,7 +168,7 @@ fn write_wav(path: &Path, pcm16: &[u8]) -> Result<(), String> {
 
 impl BatchModel for WhisperSidecar {
     fn is_ready(&self) -> bool {
-        self.model_dir.join("model.bin").is_file()
+        has_model_file(&self.model_dir)
             && resolve_python(&self.python_setting).is_some()
             && resolve_script().is_some()
     }

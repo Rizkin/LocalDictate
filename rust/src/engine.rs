@@ -23,34 +23,22 @@ pub struct EngineInfo {
     pub mode_label: &'static str,
 }
 
-/// Size of a model folder in MiB, cached per path (Settings refreshes often).
+/// Size of the active model folder in MiB. Read metadata without opening model files.
 pub fn model_size_mib(dir: &std::path::Path) -> Option<f64> {
-    use std::collections::HashMap;
-    static CACHE: std::sync::OnceLock<Mutex<HashMap<PathBuf, f64>>> = std::sync::OnceLock::new();
-    let cache = CACHE.get_or_init(Default::default);
-    if let Some(v) = cache.lock().ok().and_then(|c| c.get(dir).copied()) {
-        return Some(v);
-    }
-    let bytes = dir_bytes(dir, 3)?;
-    let mib = bytes as f64 / (1024.0 * 1024.0);
-    if let Ok(mut c) = cache.lock() {
-        c.insert(dir.to_path_buf(), mib);
-    }
-    Some(mib)
-}
-
-fn dir_bytes(dir: &std::path::Path, depth: u32) -> Option<u64> {
-    let rd = std::fs::read_dir(dir).ok()?;
-    let mut total = 0u64;
-    for e in rd.flatten() {
-        let Ok(md) = e.metadata() else { continue };
-        if md.is_file() {
-            total += md.len();
-        } else if md.is_dir() && depth > 0 {
-            total += dir_bytes(&e.path(), depth - 1).unwrap_or(0);
+    let mut pending = vec![dir.to_path_buf()];
+    let mut bytes = 0u64;
+    while let Some(path) = pending.pop() {
+        for entry in std::fs::read_dir(path).ok()? {
+            let entry = entry.ok()?;
+            let kind = entry.file_type().ok()?;
+            if kind.is_dir() {
+                pending.push(entry.path());
+            } else if kind.is_file() {
+                bytes += entry.metadata().ok()?.len();
+            }
         }
     }
-    Some(total)
+    Some(bytes as f64 / (1024.0 * 1024.0))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,7 +72,7 @@ impl EngineKind {
         match self {
             Self::MoonshineSmall => "Moonshine Small (streaming)",
             Self::ParakeetV2 => "Parakeet TDT 0.6B v2",
-            Self::WhisperMediumEn => "Whisper Medium.en (GPU)",
+            Self::WhisperMediumEn => "Whisper Medium.en",
         }
     }
 
@@ -103,7 +91,7 @@ impl EngineKind {
             },
             Self::WhisperMediumEn => EngineInfo {
                 arch_label: "Medium.en".to_string(),
-                runtime_label: "CUDA GPU",
+                runtime_label: "CTranslate2 (CUDA / CPU)",
                 mode_label: "Batch",
             },
         }
@@ -371,16 +359,19 @@ mod tests {
         assert_eq!((p.runtime_label, p.mode_label), ("ORT CPU", "Batch"));
         assert!(!p.arch_label.contains("Arch 4"));
         let w = EngineKind::WhisperMediumEn.info(4);
-        assert_eq!((w.runtime_label, w.mode_label), ("CUDA GPU", "Batch"));
+        assert_eq!((w.runtime_label, w.mode_label), ("CTranslate2 (CUDA / CPU)", "Batch"));
     }
 
     #[test]
     fn model_size_sums_nested_files_and_is_none_for_missing_dir() {
         let t = std::env::temp_dir().join(format!("ld_size_{}", std::process::id()));
-        std::fs::create_dir_all(t.join("sub")).unwrap();
+        let deep = t.join("a/b/c/d");
+        std::fs::create_dir_all(&deep).unwrap();
         std::fs::write(t.join("a.bin"), vec![0u8; 1024 * 1024]).unwrap();
-        std::fs::write(t.join("sub").join("b.bin"), vec![0u8; 1024 * 1024]).unwrap();
+        std::fs::write(deep.join("b.bin"), vec![0u8; 1024 * 1024]).unwrap();
         assert!((model_size_mib(&t).unwrap() - 2.0).abs() < 0.001);
+        std::fs::write(deep.join("b.bin"), vec![0u8; 2 * 1024 * 1024]).unwrap();
+        assert_eq!(model_size_mib(&t), Some(3.0));
         assert!(model_size_mib(&t.join("missing")).is_none());
         let _ = std::fs::remove_dir_all(&t);
     }
