@@ -771,8 +771,12 @@ impl WindowsMicRecorder {
             .shared
             .lock()
             .map_err(|_| "Shared lock poisoned".to_string())?;
+        // A mid-recording device dropout (e.g. Bluetooth disconnect) must not discard
+        // audio already captured. Only fail when nothing was recorded.
         if let Some(ref err) = sh.error {
-            return Err(err.clone());
+            if sh.total_bytes == 0 {
+                return Err(err.clone());
+            }
         }
         let mut out = Vec::with_capacity(sh.total_bytes);
         for chunk in &sh.chunks {
