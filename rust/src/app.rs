@@ -2,7 +2,7 @@ use std::mem::size_of;
 use std::path::{Path, PathBuf};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
-    mpsc, Arc, Mutex,
+    mpsc, Arc, Mutex, RwLock,
 };
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -16,12 +16,12 @@ use crate::audio::{
 };
 use crate::config::{load_config, save_config, DictateConfig};
 use crate::conversation::backend::DictationResidency;
-use crate::conversation::backend_inproc::{InProcBackend, InProcConfig};
+use crate::conversation::backend_inproc::InProcConfig;
 use crate::conversation::controller::{new_session_id, PipelineDeps};
 use crate::conversation::{store, CaptureConfig, ConversationController, CpalProvider};
 use crate::history::HistoryStore;
 use crate::hotkey_hook::{KeyboardHookManager, ShortcutConfig};
-use crate::moonshine::MoonshineTranscriber;
+use crate::engine::{build_engine, EngineKind, SpeechEngine};
 use crate::platform::{paste_text, Callback, GlobalHotkeyListener, SystemTrayIcon};
 use crate::state::{can_transition, AppState};
 use crate::text::{DictationMode, TranscriptCleaner};
@@ -43,7 +43,7 @@ pub struct LocalDictateApp {
     pub config: DictateConfig,
     live_config: Mutex<DictateConfig>,
     config_path: Mutex<Option<PathBuf>>,
-    pub transcriber: Arc<MoonshineTranscriber>,
+    engine: RwLock<Arc<dyn SpeechEngine>>,
     pub recorder: Arc<WindowsMicRecorder>,
     active_recorder: Mutex<Arc<WindowsMicRecorder>>,
     pub cleaner: TranscriptCleaner,
@@ -70,12 +70,14 @@ pub struct LocalDictateApp {
 impl LocalDictateApp {
     pub fn new(config: DictateConfig) -> Result<Self, String> {
         config.validate()?;
-        let model_override = if config.model_path.trim().is_empty() {
-            None
-        } else {
-            Some(config.model_path.as_str())
-        };
-        let transcriber = Arc::new(MoonshineTranscriber::new(model_override, config.model_arch));
+        let mut config = config;
+        let kind = EngineKind::from_id(&config.engine);
+        config.engine = kind.id().to_string();
+        config.active_mode = kind
+            .coerce_mode(DictationMode::from_str_id(&config.active_mode))
+            .as_str_id()
+            .to_string();
+        let engine = build_engine(&config);
         let recorder = Arc::new(WindowsMicRecorder::with_device_name(
             config.sample_rate,
             config.channels,
@@ -99,7 +101,7 @@ impl LocalDictateApp {
             live_config: Mutex::new(config.clone()),
             config_path: Mutex::new(None),
             config,
-            transcriber,
+            engine: RwLock::new(engine),
             active_recorder: Mutex::new(Arc::clone(&recorder)),
             recorder,
             cleaner,
@@ -168,6 +170,18 @@ impl LocalDictateApp {
         *self.last_error.lock().unwrap() = None;
     }
 
+    pub fn engine(&self) -> Arc<dyn SpeechEngine> {
+        Arc::clone(&self.engine.read().unwrap())
+    }
+
+    /// Swap the speech engine. Frees the old model first so two are never resident.
+    pub fn switch_engine(&self, cfg: &DictateConfig) {
+        let next = build_engine(cfg);
+        let prev = std::mem::replace(&mut *self.engine.write().unwrap(), Arc::clone(&next));
+        prev.close();
+        let _ = next.preload_async();
+    }
+
     pub fn is_ptt_recording(&self) -> bool {
         self.is_ptt_recording.load(Ordering::SeqCst)
     }
@@ -183,15 +197,14 @@ impl LocalDictateApp {
 
     /// Start Conversation Mode: capture + in-process Moonshine backend + segment store.
     pub fn start_conversation(&self) -> Result<(), String> {
-        if !self.transcriber.is_model_ready() {
+        let engine = self.engine();
+        if !engine.is_model_ready() {
             return Err("Speech model not found. Install the model first.".to_string());
         }
-        let backend = InProcBackend::moonshine(
-            self.transcriber.model_path.clone(),
-            self.transcriber.model_arch,
-            InProcConfig::default(),
-        );
-        let residency: Arc<dyn DictationResidency + Send + Sync> = self.transcriber.clone();
+        let Some(backend) = engine.conversation_backend(InProcConfig::default()) else {
+            return Err(format!("Conversation Mode is not available with {}", engine.kind().label()));
+        };
+        let residency: Arc<dyn DictationResidency + Send + Sync> = engine;
         self.conversation.start_session(
             CaptureConfig::default(),
             PipelineDeps {
@@ -244,9 +257,9 @@ impl LocalDictateApp {
     }
 
     pub fn model_status_str(&self) -> &'static str {
-        if self.transcriber.is_loaded() {
+        if self.engine().is_loaded() {
             "loaded"
-        } else if self.transcriber.is_model_ready() {
+        } else if self.engine().is_model_ready() {
             "ready"
         } else {
             "not_found"
@@ -265,6 +278,19 @@ impl LocalDictateApp {
         new_cfg.validate()?;
 
         let prev = self.live_config();
+        let kind = EngineKind::from_id(&new_cfg.engine);
+        new_cfg.engine = kind.id().to_string();
+        let mode = DictationMode::from_str_id(&new_cfg.active_mode);
+        new_cfg.active_mode = kind.coerce_mode(mode).as_str_id().to_string();
+        let engine_changed = EngineKind::from_id(&prev.engine) != kind
+            || prev.model_path != new_cfg.model_path
+            || prev.model_arch != new_cfg.model_arch
+            || prev.parakeet_model_dir != new_cfg.parakeet_model_dir
+            || prev.whisper_model_dir != new_cfg.whisper_model_dir
+            || prev.whisper_python != new_cfg.whisper_python;
+        if engine_changed && (self.state() != AppState::Idle || self.conversation_active()) {
+            return Err("Finish dictation before switching the speech model".to_string());
+        }
         let audio_changed = prev.input_device_name != new_cfg.input_device_name
             || prev.device_index != new_cfg.device_index
             || (prev.max_seconds - new_cfg.max_seconds).abs() > f64::EPSILON
@@ -298,18 +324,21 @@ impl LocalDictateApp {
         if let Some(path) = self.config_path() {
             save_config(&new_cfg, &path)?;
         }
-        *self.live_config.lock().unwrap() = new_cfg;
+        *self.live_config.lock().unwrap() = new_cfg.clone();
+        if engine_changed {
+            self.switch_engine(&new_cfg);
+        }
         Ok(())
     }
 
     pub fn run_self_test(&self) -> serde_json::Value {
         let t0 = Instant::now();
         let res = (|| -> Result<String, String> {
-            self.transcriber.load()?;
+            self.engine().load()?;
             let silence = vec![0u8; 3200];
-            self.transcriber.start_stream(0.25)?;
-            let _ = self.transcriber.push_pcm_chunk(&silence, 16_000)?;
-            let out = self.transcriber.finish_stream()?;
+            self.engine().start_stream(0.25)?;
+            let _ = self.engine().push_pcm_chunk(&silence, 16_000)?;
+            let out = self.engine().finish_stream()?;
             Ok(out)
         })();
         let latency_ms = (t0.elapsed().as_secs_f64() * 1000.0 * 100.0).round() / 100.0;
@@ -423,7 +452,7 @@ impl LocalDictateApp {
         let cfg = self.live_config();
         let res: Result<String, String> = (|| {
             let stats = self.record_stats(pcm_bytes)?;
-            let raw = self.transcriber.transcribe_pcm16(pcm_bytes, cfg.sample_rate)?;
+            let raw = self.engine().transcribe_pcm16(pcm_bytes, cfg.sample_rate)?;
             let cleaner = TranscriptCleaner {
                 fillers: cfg.fillers.clone(),
                 vocabulary: cfg.vocabulary.clone(),
@@ -462,7 +491,7 @@ impl LocalDictateApp {
             drop(p.tx);
             let _ = p.worker.join();
         }
-        self.transcriber.abort_stream();
+        self.engine().abort_stream();
     }
 
     pub fn start_recording(&self, is_ptt: bool) -> Result<(), String> {
@@ -486,7 +515,7 @@ impl LocalDictateApp {
         }
         self.update_tray_tooltip(AppState::Recording);
 
-        if let Err(err) = self.transcriber.start_stream(0.35) {
+        if let Err(err) = self.engine().start_stream(0.35) {
             self.cleanup_stream_worker();
             self.recover_to_idle(&err);
             return Err(err);
@@ -494,7 +523,7 @@ impl LocalDictateApp {
 
         let cfg = self.live_config();
         let (tx, rx) = mpsc::channel::<Vec<u8>>();
-        let tr = Arc::clone(&self.transcriber);
+        let tr = self.engine();
         let sr = cfg.sample_rate;
         let err_arc = Arc::new(Mutex::new(None));
         let err_worker = Arc::clone(&err_arc);
@@ -580,7 +609,7 @@ impl LocalDictateApp {
                 if let Some(ref e) = *p.error.lock().unwrap() {
                     return Err(e.clone());
                 }
-                let raw = self.transcriber.finish_stream()?;
+                let raw = self.engine().finish_stream()?;
                 let cleaner = TranscriptCleaner {
                     fillers: cfg.fillers.clone(),
                     vocabulary: cfg.vocabulary.clone(),
@@ -605,7 +634,7 @@ impl LocalDictateApp {
                 Ok(cleaned)
             })();
             if let Err(ref e) = res {
-                self.transcriber.abort_stream();
+                self.engine().abort_stream();
                 self.recover_to_idle(e);
             }
             res
@@ -661,7 +690,7 @@ impl LocalDictateApp {
             Err(e) => (false, serde_json::Value::String(e)),
         };
         let devs = list_input_devices();
-        let model_ready = self.transcriber.is_model_ready();
+        let model_ready = self.engine().is_model_ready();
         let ok = cfg_valid && model_ready;
         let payload = serde_json::json!({
             "ok": ok,
@@ -705,7 +734,7 @@ impl LocalDictateApp {
         }
         *self.hotkey.lock().unwrap() = Some(hk);
 
-        let _ = self.transcriber.preload_async();
+        let _ = self.engine().preload_async();
         Ok(())
     }
 
@@ -737,7 +766,7 @@ impl LocalDictateApp {
         }
         self.conversation.stop();
         self.conversation.wait_finished(Duration::from_secs(40));
-        self.transcriber.close();
+        self.engine().close();
     }
 
     pub fn run_forever(self: &Arc<Self>) -> Result<(), String> {
@@ -1014,28 +1043,28 @@ pub fn run_cli(args: &[String], default_run: bool) -> i32 {
             }
         };
         let t_load = Instant::now();
-        if let Err(e) = app.transcriber.load() {
+        if let Err(e) = app.engine().load() {
             eprintln!("{e}");
             return 1;
         }
         let load_ms = t_load.elapsed().as_secs_f64() * 1000.0;
-        let _ = app.transcriber.transcribe_pcm16(&pcm, app.config.sample_rate);
+        let _ = app.engine().transcribe_pcm16(&pcm, app.config.sample_rate);
         let t_batch = Instant::now();
         let batch_raw = app
-            .transcriber
+            .engine()
             .transcribe_pcm16(&pcm, app.config.sample_rate)
             .unwrap_or_default();
         let batch_ms = t_batch.elapsed().as_secs_f64() * 1000.0;
 
-        let _ = app.transcriber.start_stream(0.25);
+        let _ = app.engine().start_stream(0.25);
         for ch in pcm.chunks(1600) {
-            let _ = app.transcriber.push_pcm_chunk(ch, app.config.sample_rate);
+            let _ = app.engine().push_pcm_chunk(ch, app.config.sample_rate);
         }
         let t_fin = Instant::now();
-        let stream_raw = app.transcriber.finish_stream().unwrap_or_default();
+        let stream_raw = app.engine().finish_stream().unwrap_or_default();
         let stream_finish_ms = t_fin.elapsed().as_secs_f64() * 1000.0;
         let (_, peak_rss) = rss_mb();
-        app.transcriber.close();
+        app.engine().close();
 
         let report = serde_json::json!({
             "rust_idle_rss_mb": idle_rss,

@@ -317,6 +317,11 @@ impl ConversationController {
         Ok(())
     }
 
+    /// Show a start failure in the conversation window instead of a 3 s HUD flash.
+    pub fn report_start_error(&self, msg: String) {
+        *self.view.lock().unwrap() = SessionView { phase: Phase::Failed, error: Some(msg), ..Default::default() };
+    }
+
     pub fn is_pipeline_running(&self) -> bool {
         self.pipeline_running.load(Ordering::SeqCst)
     }

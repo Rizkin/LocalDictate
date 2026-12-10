@@ -240,6 +240,11 @@ impl InProcBackend {
         Self::with_factory(moonshine_factory(model_dir, arch), cfg)
     }
 
+    /// Parakeet TDT engine: one model, a speech/silence segmenter per source.
+    pub fn parakeet(model_dir: PathBuf, cfg: InProcConfig) -> Self {
+        Self::with_factory(super::parakeet_engine::parakeet_factory(model_dir), cfg)
+    }
+
     pub fn inbox_stats(&self, src: SourceId) -> QueueStats {
         self.shared.inbox[ix(src)].stats()
     }

@@ -965,6 +965,9 @@
     gap: 12px;
   }
 
+  .mode-card.locked { opacity: 0.4; cursor: not-allowed; }
+  .engine-row { display: flex; align-items: center; gap: 10px; margin: 4px 0 14px; }
+  .engine-row select { flex: 1; background: rgba(18,20,29,0.92); color: inherit; border: 1px solid var(--line); padding: 8px 10px; font-family: var(--font-ui); }
   .mode-card {
     position: relative;
     background: rgba(18, 20, 29, 0.92);
@@ -2306,24 +2309,29 @@
               <span id="model-status-badge" class="badge badge-green">Loaded</span>
             </div>
 
+            <div class="engine-row">
+              <span class="spec-key">Speech model</span>
+              <select id="engine-select" aria-label="Speech model"></select>
+            </div>
+
             <div class="spec-list">
               <div class="spec-row">
                 <span class="spec-key">Architecture</span>
                 <span id="model-arch-val" class="spec-val">Moonshine v2 Small Streaming (arch 4)</span>
               </div>
-              <div class="spec-row">
+              <div class="spec-row moonshine-only">
                 <span class="spec-key">Footprint</span>
                 <span class="spec-val">135.87 MiB (Quantized ONNX)</span>
               </div>
-              <div class="spec-row">
+              <div class="spec-row moonshine-only">
                 <span class="spec-key">Streaming Finalize</span>
                 <span class="spec-val">~2.15 ms (CPU)</span>
               </div>
-              <div class="spec-row">
+              <div class="spec-row moonshine-only">
                 <span class="spec-key">Speed</span>
                 <div class="bar-meter-track"><div class="bar-meter-fill" style="width:92%;"></div></div>
               </div>
-              <div class="spec-row">
+              <div class="spec-row moonshine-only">
                 <span class="spec-key">Accuracy</span>
                 <div class="bar-meter-track"><div class="bar-meter-fill" style="width:86%;"></div></div>
               </div>
@@ -2732,6 +2740,7 @@
     soundTestBtn: document.getElementById('sound-test-btn'),
     maxSecondsRange: document.getElementById('max-seconds-range'),
     maxSecondsBadge: document.getElementById('max-seconds-badge'),
+    engineSelect: document.getElementById('engine-select'),
     modelName: document.getElementById('model-name'),
     modelStatusBadge: document.getElementById('model-status-badge'),
     modelArchVal: document.getElementById('model-arch-val'),
@@ -3020,9 +3029,11 @@
     }
     MODE_DEFS.forEach(function (mode) {
       var isActive = state.active_mode === mode.id;
+      var isLocked = ((state.model && state.model.locked_modes) || []).indexOf(mode.id) !== -1;
       var card = document.createElement('button');
       card.type = 'button';
-      card.className = 'mode-card' + (isActive ? ' active' : '');
+      card.className = 'mode-card' + (isActive ? ' active' : '') + (isLocked ? ' locked' : '');
+      if (isLocked) { card.title = 'Not available with the selected speech model'; }
 
       var top = document.createElement('div');
       top.className = 'mode-card-top';
@@ -3067,6 +3078,7 @@
       card.appendChild(tags);
 
       card.addEventListener('click', function () {
+        if (isLocked) { return; }
         state.active_mode = mode.id;
         sendIpc({ cmd: 'select_mode', mode: mode.id });
         renderModes();
@@ -3279,8 +3291,25 @@
   function renderModels() {
     var m = state.model || {};
     els.modelName.textContent = m.name || 'Moonshine v2 Small Streaming (English)';
+    var engineId = m.engine || state.config.engine || 'moonshine-small';
     var archNum = Number(m.arch != null ? m.arch : state.config.model_arch || 4);
-    els.modelArchVal.textContent = 'Moonshine v2 Small Streaming (arch ' + archNum + ')';
+    els.modelArchVal.textContent = engineId === 'moonshine-small'
+      ? 'Moonshine v2 Small Streaming (arch ' + archNum + ')'
+      : (m.name || engineId);
+    document.querySelectorAll('.moonshine-only').forEach(function (row) {
+      row.style.display = engineId === 'moonshine-small' ? '' : 'none';
+    });
+    var engines = m.engines || [{ id: 'moonshine-small', label: 'Moonshine Small (streaming)' }];
+    if (els.engineSelect.options.length !== engines.length) {
+      els.engineSelect.innerHTML = '';
+      engines.forEach(function (e) {
+        var opt = document.createElement('option');
+        opt.value = e.id;
+        opt.textContent = e.label;
+        els.engineSelect.appendChild(opt);
+      });
+    }
+    els.engineSelect.value = engineId;
     els.modelPathVal.textContent = m.path || state.config.model_path || 'Auto-resolved local cache';
 
     var st = String(m.status || 'ready').toLowerCase();
@@ -3839,6 +3868,11 @@
   });
 
   // Models Controls
+  els.engineSelect.addEventListener('change', function () {
+    state.config.engine = els.engineSelect.value;
+    saveConfig();
+  });
+
   els.reloadModelBtn.addEventListener('click', function () {
     sendIpc({ cmd: 'reload_model' });
   });

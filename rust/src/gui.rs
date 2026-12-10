@@ -30,6 +30,7 @@ use crate::hotkey_hook::{HookEvent, KeyboardHookManager, ShortcutConfig};
 use crate::platform::{load_app_hicon, set_clipboard_text, Callback, SystemTrayIcon};
 use crate::state::AppState;
 use crate::conversation::export::Format as ExportFormat;
+use crate::engine::EngineKind;
 use crate::text::DictationMode;
 
 const HUD_HTML: &str = include_str!("../assets/hud.html");
@@ -94,6 +95,37 @@ enum GuiUserEvent {
     },
     RefreshApp,
     Exit,
+}
+
+/// Switch the dictation mode, refusing modes the active engine locks.
+fn select_mode(app: &LocalDictateApp, mode_id: &str) {
+    let kind = EngineKind::from_id(&app.live_config().engine);
+    let mode = DictationMode::from_str_id(mode_id);
+    if !kind.allows_mode(mode) {
+        app.set_last_error(Some(format!(
+            "{} mode is not available with {}",
+            mode.as_str_id(),
+            kind.label()
+        )));
+        return;
+    }
+    let mut next_cfg = app.live_config();
+    next_cfg.active_mode = mode.as_str_id().to_string();
+    let _ = app.update_live_config(next_cfg);
+}
+
+fn locked_modes(kind: EngineKind) -> Vec<&'static str> {
+    [
+        DictationMode::VoiceToText,
+        DictationMode::Message,
+        DictationMode::Code,
+        DictationMode::Custom,
+        DictationMode::Conversation,
+    ]
+    .into_iter()
+    .filter(|m| !kind.allows_mode(*m))
+    .map(DictationMode::as_str_id)
+    .collect()
 }
 
 fn is_conversation_mode(app: &LocalDictateApp) -> bool {
@@ -366,10 +398,13 @@ fn build_settings_state_json(app: &LocalDictateApp) -> serde_json::Value {
         "config": cfg_val,
         "devices": ui_devices,
         "model": {
-            "name": "Moonshine v2 Small Streaming (English)",
+            "name": EngineKind::from_id(&cfg.engine).label(),
+            "engine": EngineKind::from_id(&cfg.engine).id(),
+            "engines": EngineKind::ALL.iter().map(|k| serde_json::json!({"id": k.id(), "label": k.label()})).collect::<Vec<_>>(),
+            "locked_modes": locked_modes(EngineKind::from_id(&cfg.engine)),
             "arch": cfg.model_arch,
             "status": app.model_status_str(),
-            "path": app.transcriber.model_path.to_string_lossy(),
+            "path": app.engine().describe(),
         },
         "latest_transcript": latest_transcript,
         "self_test": app.last_self_test(),
@@ -480,6 +515,7 @@ fn build_hud_payload(
         "window_style": effective_style,
         "mode_switcher_open": layout.mode_switcher_open,
         "active_mode": cfg.active_mode,
+        "locked_modes": locked_modes(EngineKind::from_id(&cfg.engine)),
         "partial_text": partial,
         "live_preview": cfg.live_preview,
         "is_push_to_talk": is_ptt,
@@ -560,6 +596,9 @@ fn merge_config_json(current: &DictateConfig, val: &serde_json::Value) -> Dictat
     }
     if let Some(s) = obj.get("active_mode").and_then(|v| v.as_str()) {
         cfg.active_mode = DictationMode::from_str_id(s).as_str_id().to_string();
+    }
+    if let Some(s) = obj.get("engine").and_then(|v| v.as_str()) {
+        cfg.engine = EngineKind::from_id(s).id().to_string();
     }
     if let Some(idx) = obj.get("device_index").and_then(|v| v.as_u64()) {
         cfg.device_index = idx as u32;
@@ -765,7 +804,7 @@ pub fn run_gui_app(
     tray.start()?;
     app.set_tray(Some(tray));
 
-    let _ = app.transcriber.preload_async();
+    let _ = app.engine().preload_async();
 
     let shutdown_flag = Arc::new(AtomicBool::new(false));
 
@@ -978,6 +1017,12 @@ pub fn run_gui_app(
                                     push_conversation_state(&conv_webview, &app);
                                 }
                                 Err(err) => {
+                                    crate::hotkey_hook::debug_log(|| format!("conversation start failed: {err}"));
+                                    app.conversation.report_start_error(err.clone());
+                                    conv_visible = true;
+                                    let _ = conv_webview.set_visible(true);
+                                    show_conversation_window(&conv_window);
+                                    push_conversation_state(&conv_webview, &app);
                                     app.set_last_error(Some(err));
                                     layout.error_until = Some(Instant::now() + Duration::from_secs(3));
                                 }
@@ -1062,10 +1107,7 @@ pub fn run_gui_app(
                         }
                         "select_mode" => {
                             if let Some(mode) = msg.mode.filter(|_| !app.conversation_active()) {
-                                let mut next_cfg = app.live_config();
-                                next_cfg.active_mode =
-                                    DictationMode::from_str_id(&mode).as_str_id().to_string();
-                                let _ = app.update_live_config(next_cfg);
+                                select_mode(&app, &mode);
                             }
                             layout.mode_switcher_open = false;
                             sync_hud(&hud_window, &hud_webview, &app, &mut layout);
@@ -1117,10 +1159,7 @@ pub fn run_gui_app(
                         }
                         "select_mode" => {
                             if let Some(mode) = msg.mode.filter(|_| !app.conversation_active()) {
-                                let mut next_cfg = app.live_config();
-                                next_cfg.active_mode =
-                                    DictationMode::from_str_id(&mode).as_str_id().to_string();
-                                let _ = app.update_live_config(next_cfg);
+                                select_mode(&app, &mode);
                             }
                             sync_hud(&hud_window, &hud_webview, &app, &mut layout);
                             push_settings_state(&settings_webview, &app);
@@ -1201,8 +1240,8 @@ pub fn run_gui_app(
                             let app_bg = Arc::clone(&app);
                             let proxy_bg = proxy.clone();
                             let _ = thread::spawn(move || {
-                                app_bg.transcriber.close();
-                                let _ = app_bg.transcriber.load();
+                                app_bg.engine().close();
+                                let _ = app_bg.engine().load();
                                 let _ = proxy_bg.send_event(GuiUserEvent::RefreshApp);
                             });
                         }

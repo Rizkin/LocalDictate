@@ -685,6 +685,7 @@
     gap: 4px;
   }
 
+  .mode-row.locked { opacity: 0.4; cursor: not-allowed; }
   .mode-row {
     --tr: 8px;
     --bl: 0px;
@@ -1470,6 +1471,10 @@
     renderTimer(nowMs);
   }
 
+  function isModeLocked(id) {
+    return (state.locked_modes || []).indexOf(id) !== -1;
+  }
+
   function renderModesList() {
     while (els.modesList.firstChild) {
       els.modesList.removeChild(els.modesList.firstChild);
@@ -1483,6 +1488,11 @@
       }
       if (index === focusedModeIndex) {
         row.classList.add('focused');
+      }
+      var locked = isModeLocked(mode.id);
+      if (locked) {
+        row.classList.add('locked');
+        row.title = 'Not available with the selected speech model';
       }
 
       var left = document.createElement('span');
@@ -1522,6 +1532,7 @@
       });
 
       row.addEventListener('click', function () {
+        if (locked) { return; }
         sendIpc({ cmd: 'select_mode', mode: mode.id });
       });
 
@@ -1846,6 +1857,7 @@
 
   els.modesSelectBtn.addEventListener('click', function () {
     var mode = MODES[focusedModeIndex] || MODES[0];
+    if (isModeLocked(mode.id)) { return; }
     sendIpc({ cmd: 'select_mode', mode: mode.id });
   });
 
@@ -1877,6 +1889,7 @@
     } else if (ev.key === 'Enter') {
       ev.preventDefault();
       var chosen = MODES[focusedModeIndex] || MODES[0];
+      if (isModeLocked(chosen.id)) { return; }
       sendIpc({ cmd: 'select_mode', mode: chosen.id });
     } else if (ev.key === 'Escape') {
       ev.preventDefault();

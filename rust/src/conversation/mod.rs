@@ -8,6 +8,7 @@ pub mod clock;
 pub mod controller;
 pub mod export;
 pub mod merge;
+pub mod parakeet_engine;
 pub mod store;
 #[cfg(test)]
 mod gates;

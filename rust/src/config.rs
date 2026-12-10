@@ -55,6 +55,9 @@ fn default_change_mode_hotkey() -> String {
 fn default_window_style() -> String {
     DEFAULT_WINDOW_STYLE.to_string()
 }
+fn default_engine() -> String {
+    crate::engine::DEFAULT_ENGINE.to_string()
+}
 fn default_active_mode() -> String {
     DEFAULT_ACTIVE_MODE.to_string()
 }
@@ -128,6 +131,18 @@ pub struct DictateConfig {
     pub model_path: String,
     #[serde(default = "default_model_arch")]
     pub model_arch: u32,
+    /// Speech engine id: "moonshine-small", "parakeet-v2" or "whisper-medium-en".
+    #[serde(default = "default_engine")]
+    pub engine: String,
+    /// Folder with the Parakeet ONNX files. Empty = auto-detect.
+    #[serde(default)]
+    pub parakeet_model_dir: String,
+    /// Folder with the faster-whisper medium.en files. Empty = auto-detect.
+    #[serde(default)]
+    pub whisper_model_dir: String,
+    /// python.exe that has faster-whisper installed. Empty = auto-detect.
+    #[serde(default)]
+    pub whisper_python: String,
     #[serde(default = "default_fillers")]
     pub fillers: Vec<String>,
     #[serde(default)]
@@ -160,6 +175,10 @@ impl Default for DictateConfig {
             max_seconds: default_max_seconds(),
             model_path: default_model_path(),
             model_arch: default_model_arch(),
+            engine: default_engine(),
+            parakeet_model_dir: String::new(),
+            whisper_model_dir: String::new(),
+            whisper_python: String::new(),
             fillers: default_fillers(),
             vocabulary: BTreeMap::new(),
             preserve_clipboard: true,
